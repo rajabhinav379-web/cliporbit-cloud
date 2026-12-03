@@ -1,0 +1,72 @@
+
+schema_version: 1
+
+campaign:
+  id: first-press
+  name: First Press Podcast
+  marketplace: content-rewards
+  active: true
+
+source:
+  provider: dropbox
+  secret_name: FIRST_PRESS_DROPBOX_URL
+  official_folder_only: true
+  external_footage_allowed: false
+
+platforms:
+  instagram:
+    enabled: true
+    handle: "@pressonventures"
+
+  youtube:
+    enabled: true
+    handle: "@firstpress-povc"
+
+  tiktok:
+    enabled: true
+    handle: "@firstpress_povc"
+
+content:
+  language: en
+  tone: professional
+  one_clear_business_lesson: true
+  memes_allowed: false
+  clickbait_allowed: false
+  profanity_allowed: false
+  comments_allowed: false
+
+requirements:
+  minimum_tier1_audience_percent: 40
+  minimum_engagement_percent: 0.20
+  visible_likes_required: true
+  minimum_post_lifetime_days: 30
+  demographics_required: true
+  paid_boost_allowed: false
+
+caption:
+  language: en
+  client_tags_required: true
+  episode_cta: pending_confirmation
+  advertising_disclosure: pending_confirmation
+
+submission:
+  method: whop
+  method_confirmed: false
+  approval_required: true
+
+output:
+  width: 1080
+  height: 1920
+  fps: 30
+  video_codec: libx264
+  audio_codec: aac
+
+storage:
+  location: runner_temp
+  persistent_video_storage: false
+  cleanup_after_processing: true
+
+safety:
+  automatic_commenting: false
+  automatic_publishing: false
+  human_approval_required: true
