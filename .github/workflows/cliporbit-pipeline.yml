@@ -1,0 +1,45 @@
+
+name: ClipOrbit Campaign Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      campaign_id:
+        description: Campaign configuration to validate
+        required: true
+        default: first-press
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate-campaign:
+    name: Validate Campaign
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
+
+      - name: Check Python syntax
+        run: |
+          python -m py_compile engine/validate_campaign.py
+
+      - name: Validate selected campaign
+        env:
+          CAMPAIGN_ID: ${{ inputs.campaign_id }}
+        run: |
+          python engine/validate_campaign.py
