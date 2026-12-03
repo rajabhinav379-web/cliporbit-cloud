@@ -1,0 +1,252 @@
+
+name: ClipOrbit First Press Download Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    name: Download Lauren Episode
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download authorized First Press footage
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+          DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+          DROPBOX_URL: ${{ secrets.FIRST_PRESS_DROPBOX_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+
+          python - <<'PY'
+          import os
+          import sys
+          import json
+          import time
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from urllib.parse import urlencode
+          from urllib.error import HTTPError, URLError
+
+          # =====================================
+          # 1. CONFIGURATION
+          # =====================================
+
+          APP_KEY = os.environ["DROPBOX_APP_KEY"].strip()
+          APP_SECRET = os.environ["DROPBOX_APP_SECRET"].strip()
+          SHARED_URL = os.environ["DROPBOX_URL"].strip()
+
+          FILENAME = "Lauren Episode.mp4"
+          RELATIVE_PATH = "/" + FILENAME
+
+          MAX_BYTES = 1_200_000_000
+
+          WORK_DIR = Path("/tmp/cliporbit")
+          WORK_DIR.mkdir(parents=True, exist_ok=True)
+
+          OUTPUT = WORK_DIR / FILENAME
+          PARTIAL = WORK_DIR / (FILENAME + ".partial")
+
+          SECRETS = [APP_KEY, APP_SECRET, SHARED_URL]
+
+          if not all([APP_KEY, APP_SECRET, SHARED_URL]):
+              sys.exit("ERROR: Required secrets are missing.")
+
+          def redact(value):
+              value = str(value)
+              for secret in SECRETS:
+                  value = value.replace(secret, "[REDACTED]")
+              return value
+
+          def report_http_error(stage, exc):
+              request_id = exc.headers.get(
+                  "X-Dropbox-Request-Id", "unavailable"
+              )
+
+              try:
+                  body = json.loads(
+                      exc.read().decode("utf-8", errors="replace")
+                  )
+              except Exception:
+                  body = {}
+
+              print(f"ERROR: {stage} failed (HTTP {exc.code}).")
+              print(f"Dropbox request ID: {request_id}")
+              print(
+                  "Dropbox response: "
+                  + redact(body)[:300]
+              )
+              sys.exit(1)
+
+          # =====================================
+          # 2. OAUTH AUTHENTICATION
+          # =====================================
+
+          print("=== CLIPORBIT DOWNLOAD PIPELINE ===")
+          print("Step 1: Authenticating with Dropbox...")
+
+          token_request = Request(
+              "https://api.dropboxapi.com/oauth2/token",
+              data=urlencode({
+                  "grant_type": "client_credentials",
+                  "client_id": APP_KEY,
+                  "client_secret": APP_SECRET
+              }).encode("utf-8"),
+              headers={
+                  "Content-Type":
+                      "application/x-www-form-urlencoded"
+              },
+              method="POST"
+          )
+
+          try:
+              with urlopen(token_request, timeout=30) as response:
+                  token_data = json.loads(
+                      response.read().decode("utf-8")
+                  )
+
+          except HTTPError as exc:
+              report_http_error("Dropbox OAuth", exc)
+
+          except (URLError, TimeoutError) as exc:
+              print("ERROR: Dropbox authentication network failure.")
+              print(type(exc).__name__)
+              sys.exit(1)
+
+          access_token = token_data.get("access_token")
+
+          if not access_token:
+              sys.exit("ERROR: No Dropbox access token received.")
+
+          print("Dropbox authentication successful.")
+
+          # =====================================
+          # 3. REQUEST SHARED-LINK DOWNLOAD
+          # =====================================
+
+          print("Step 2: Requesting Lauren episode...")
+          print(f"Selected file: {FILENAME}")
+
+          api_arguments = {
+              "url": SHARED_URL,
+              "path": RELATIVE_PATH
+          }
+
+          download_request = Request(
+              "https://content.dropboxapi.com/2/sharing/get_shared_link_file",
+              data=b"",
+              headers={
+                  "Authorization": f"Bearer {access_token}",
+                  "Dropbox-API-Arg": json.dumps(
+                      api_arguments,
+                      ensure_ascii=True,
+                      separators=(",", ":")
+                  )
+              },
+              method="POST"
+          )
+
+          # =====================================
+          # 4. STREAM VIDEO TO TEMPORARY STORAGE
+          # =====================================
+
+          print("Step 3: Downloading video...")
+          print("Target storage: Temporary GitHub runner")
+          
+          received = 0
+          expected = 0
+          start_time = time.time()
+
+          try:
+              with urlopen(
+                  download_request,
+                  timeout=90
+              ) as response:
+
+                  metadata_header = response.headers.get(
+                      "Dropbox-API-Result", "{}"
+                  )
+
+                  metadata = json.loads(metadata_header)
+                  expected = int(metadata.get("size", 0))
+
+                  if expected > MAX_BYTES:
+                      sys.exit(
+                          "ERROR: File exceeds the configured "
+                          "download size limit."
+                      )
+
+                  with open(PARTIAL, "wb") as output_file:
+                      while True:
+                          chunk = response.read(1024 * 1024)
+
+                          if not chunk:
+                              break
+
+                          received += len(chunk)
+
+                          if received > MAX_BYTES:
+                              raise RuntimeError(
+                                  "Download exceeded size limit."
+                              )
+
+                          output_file.write(chunk)
+
+              actual_size = PARTIAL.stat().st_size
+
+              if actual_size == 0:
+                  raise RuntimeError("Downloaded file is empty.")
+
+              if expected and actual_size != expected:
+                  raise RuntimeError(
+                      "Downloaded size does not match Dropbox metadata."
+                  )
+
+              PARTIAL.rename(OUTPUT)
+
+          except HTTPError as exc:
+              if PARTIAL.exists():
+                  PARTIAL.unlink()
+              report_http_error("Shared-link download", exc)
+
+          except (URLError, TimeoutError, RuntimeError) as exc:
+              if PARTIAL.exists():
+                  PARTIAL.unlink()
+              print("ERROR: Download validation failed.")
+              print(redact(exc))
+              sys.exit(1)
+
+          except OSError as exc:
+              if PARTIAL.exists():
+                  PARTIAL.unlink()
+              print("ERROR: Temporary storage operation failed.")
+              print(type(exc).__name__)
+              sys.exit(1)
+
+          # =====================================
+          # 5. VALIDATE DOWNLOAD
+          # =====================================
+
+          elapsed = time.time() - start_time
+
+          print("\n=== DOWNLOAD VALIDATION ===")
+          print(f"Filename: {FILENAME}")
+          print(f"Downloaded bytes: {received:,}")
+          print(f"Dropbox expected bytes: {expected:,}")
+          print(f"Download duration: {elapsed:.1f} seconds")
+
+          if expected and received != expected:
+              sys.exit("ERROR: Download size mismatch.")
+
+          print("File size validation: PASSED")
+          print(f"Temporary file: {OUTPUT}")
+          print("Dropbox source file was not modified.")
+          print("No video was published or shared.")
+          print("FIRST PRESS DOWNLOAD TEST COMPLETED")
+          PY
