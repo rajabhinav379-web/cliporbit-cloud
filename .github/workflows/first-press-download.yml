@@ -9,11 +9,15 @@ permissions:
 
 jobs:
   download:
-    name: Download Lauren Episode
+    name: Download and Inspect Lauren Episode
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
+      # =========================================
+      # STEP 1: DOWNLOAD LAUREN EPISODE
+      # =========================================
+
       - name: Download authorized First Press footage
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
@@ -38,13 +42,12 @@ jobs:
           # 1. CONFIGURATION
           # =====================================
 
-          APP_KEY = os.environ["DROPBOX_APP_KEY"].strip()
-          APP_SECRET = os.environ["DROPBOX_APP_SECRET"].strip()
-          SHARED_URL = os.environ["DROPBOX_URL"].strip()
+          APP_KEY = os.environ.get("DROPBOX_APP_KEY", "").strip()
+          APP_SECRET = os.environ.get("DROPBOX_APP_SECRET", "").strip()
+          SHARED_URL = os.environ.get("DROPBOX_URL", "").strip()
 
           FILENAME = "Lauren Episode.mp4"
           RELATIVE_PATH = "/" + FILENAME
-
           MAX_BYTES = 1_200_000_000
 
           WORK_DIR = Path("/tmp/cliporbit")
@@ -53,16 +56,20 @@ jobs:
           OUTPUT = WORK_DIR / FILENAME
           PARTIAL = WORK_DIR / (FILENAME + ".partial")
 
-          SECRETS = [APP_KEY, APP_SECRET, SHARED_URL]
+          SENSITIVE_VALUES = [APP_KEY, APP_SECRET, SHARED_URL]
 
           if not all([APP_KEY, APP_SECRET, SHARED_URL]):
-              sys.exit("ERROR: Required secrets are missing.")
+              sys.exit("ERROR: Required Dropbox secrets are missing.")
+
+          if not SHARED_URL.startswith("https://"):
+              sys.exit("ERROR: Dropbox URL must use HTTPS.")
 
           def redact(value):
-              value = str(value)
-              for secret in SECRETS:
-                  value = value.replace(secret, "[REDACTED]")
-              return value
+              text = str(value)
+              for secret in SENSITIVE_VALUES:
+                  if secret:
+                      text = text.replace(secret, "[REDACTED]")
+              return text
 
           def report_http_error(stage, exc):
               request_id = exc.headers.get(
@@ -78,10 +85,7 @@ jobs:
 
               print(f"ERROR: {stage} failed (HTTP {exc.code}).")
               print(f"Dropbox request ID: {request_id}")
-              print(
-                  "Dropbox response: "
-                  + redact(body)[:300]
-              )
+              print("Dropbox response: " + redact(body)[:300])
               sys.exit(1)
 
           # =====================================
@@ -99,8 +103,7 @@ jobs:
                   "client_secret": APP_SECRET
               }).encode("utf-8"),
               headers={
-                  "Content-Type":
-                      "application/x-www-form-urlencoded"
+                  "Content-Type": "application/x-www-form-urlencoded"
               },
               method="POST"
           )
@@ -123,6 +126,8 @@ jobs:
 
           if not access_token:
               sys.exit("ERROR: No Dropbox access token received.")
+
+          SENSITIVE_VALUES.append(access_token)
 
           print("Dropbox authentication successful.")
 
@@ -153,33 +158,33 @@ jobs:
           )
 
           # =====================================
-          # 4. STREAM VIDEO TO TEMPORARY STORAGE
+          # 4. DOWNLOAD TO TEMPORARY STORAGE
           # =====================================
 
           print("Step 3: Downloading video...")
           print("Target storage: Temporary GitHub runner")
-          
+
           received = 0
           expected = 0
           start_time = time.time()
 
           try:
-              with urlopen(
-                  download_request,
-                  timeout=90
-              ) as response:
+              with urlopen(download_request, timeout=90) as response:
 
                   metadata_header = response.headers.get(
                       "Dropbox-API-Result", "{}"
                   )
 
-                  metadata = json.loads(metadata_header)
-                  expected = int(metadata.get("size", 0))
+                  try:
+                      metadata = json.loads(metadata_header)
+                  except json.JSONDecodeError:
+                      metadata = {}
+
+                  expected = int(metadata.get("size", 0) or 0)
 
                   if expected > MAX_BYTES:
-                      sys.exit(
-                          "ERROR: File exceeds the configured "
-                          "download size limit."
+                      raise RuntimeError(
+                          "File exceeds configured download size limit."
                       )
 
                   with open(PARTIAL, "wb") as output_file:
@@ -208,7 +213,7 @@ jobs:
                       "Downloaded size does not match Dropbox metadata."
                   )
 
-              PARTIAL.rename(OUTPUT)
+              PARTIAL.replace(OUTPUT)
 
           except HTTPError as exc:
               if PARTIAL.exists():
@@ -229,11 +234,11 @@ jobs:
               print(type(exc).__name__)
               sys.exit(1)
 
-          # =====================================
-          # 5. VALIDATE DOWNLOAD
-          # =====================================
-
           elapsed = time.time() - start_time
+
+          # =====================================
+          # 5. DOWNLOAD VALIDATION
+          # =====================================
 
           print("\n=== DOWNLOAD VALIDATION ===")
           print(f"Filename: {FILENAME}")
@@ -249,4 +254,133 @@ jobs:
           print("Dropbox source file was not modified.")
           print("No video was published or shared.")
           print("FIRST PRESS DOWNLOAD TEST COMPLETED")
+          PY
+
+      # =========================================
+      # STEP 2: INSTALL AND RUN FFPROBE
+      # =========================================
+
+      - name: Inspect downloaded video with FFprobe
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VIDEO="/tmp/cliporbit/Lauren Episode.mp4"
+          REPORT="/tmp/cliporbit/video-metadata.json"
+
+          if [ ! -s "$VIDEO" ]; then
+            echo "ERROR: Downloaded video not found or empty."
+            exit 1
+          fi
+
+          if ! command -v ffprobe >/dev/null 2>&1; then
+            echo "FFprobe not found. Installing FFmpeg tools..."
+
+            sudo apt-get update -y
+            sudo apt-get install -y ffmpeg
+          fi
+
+          echo "=== CLIPORBIT VIDEO INSPECTION ==="
+
+          ffprobe -v error \
+            -show_entries "format=filename,format_name,duration,size:stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,sample_rate,channels" \
+            -of json \
+            "$VIDEO" > "$REPORT"
+
+          # =====================================
+          # 3. DISPLAY VIDEO METADATA
+          # =====================================
+
+          python - <<'PY'
+          import json
+          import sys
+          import math
+          from pathlib import Path
+
+          REPORT = Path("/tmp/cliporbit/video-metadata.json")
+
+          with REPORT.open("r", encoding="utf-8") as file:
+              data = json.load(file)
+
+          fmt = data.get("format", {})
+          streams = data.get("streams", [])
+
+          video = next(
+              (
+                  stream for stream in streams
+                  if stream.get("codec_type") == "video"
+              ),
+              None
+          )
+
+          audio = next(
+              (
+                  stream for stream in streams
+                  if stream.get("codec_type") == "audio"
+              ),
+              None
+          )
+
+          if not video:
+              sys.exit("ERROR: FFprobe did not find a video stream.")
+
+          try:
+              duration = float(fmt.get("duration", 0) or 0)
+              width = int(video.get("width", 0) or 0)
+              height = int(video.get("height", 0) or 0)
+
+          except (TypeError, ValueError):
+              sys.exit("ERROR: Invalid video metadata values.")
+
+          if duration <= 0 or width <= 0 or height <= 0:
+              sys.exit("ERROR: Duration or video dimensions are invalid.")
+
+          divisor = math.gcd(width, height)
+          aspect_ratio = f"{width // divisor}:{height // divisor}"
+
+          print("\n=== VIDEO METADATA REPORT ===")
+
+          print(
+              f"Filename: {fmt.get('filename', 'Lauren Episode.mp4')}"
+          )
+
+          print(f"Duration: {duration:.2f} seconds")
+          print(f"Resolution: {width}x{height}")
+          print(f"Aspect ratio: {aspect_ratio}")
+
+          print(
+              f"Video codec: {video.get('codec_name', 'unknown')}"
+          )
+
+          print(
+              f"Average frame rate: "
+              f"{video.get('avg_frame_rate', 'unknown')}"
+          )
+
+          print(
+              f"Container: {fmt.get('format_name', 'unknown')}"
+          )
+
+          print(
+              f"File size: {fmt.get('size', 'unknown')} bytes"
+          )
+
+          if audio:
+              print(
+                  f"Audio codec: {audio.get('codec_name', 'unknown')}"
+              )
+
+              print(
+                  f"Audio sample rate: "
+                  f"{audio.get('sample_rate', 'unknown')} Hz"
+              )
+
+              print(
+                  f"Audio channels: {audio.get('channels', 'unknown')}"
+              )
+
+          else:
+              print("Audio stream: Not found")
+
+          print("\nVIDEO METADATA INSPECTION PASSED")
           PY
