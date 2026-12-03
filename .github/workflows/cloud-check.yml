@@ -1,0 +1,49 @@
+
+name: ClipOrbit Cloud Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-check:
+    name: Test remote cloud computer
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Inspect cloud environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== CLIPORBIT CLOUD CHECK ====="
+          echo "Operating system:"
+          uname -a
+
+          echo "===== CPU ====="
+          nproc
+
+          echo "===== MEMORY ====="
+          free -h
+
+          echo "===== DISK ====="
+          df -h /
+
+          echo "===== TEMPORARY STORAGE ====="
+          df -h "$RUNNER_TEMP"
+
+      - name: Check installed tools
+        run: |
+          python3 --version
+          git --version
+          curl --version | head -n 1
+
+      - name: Confirm cloud execution
+        run: |
+          echo "ClipOrbit cloud runner is working."
+          echo "No video files downloaded."
+          echo "No Mac storage used."
+          echo "Cloud test completed successfully."
