@@ -9,41 +9,88 @@ permissions:
 
 jobs:
   cloud-check:
-    name: Test remote cloud computer
+    name: Cloud Video Processing Test
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
       - name: Inspect cloud environment
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "===== CLIPORBIT CLOUD CHECK ====="
-          echo "Operating system:"
+          echo "===== CLOUD ENVIRONMENT ====="
           uname -a
-
           echo "===== CPU ====="
           nproc
-
           echo "===== MEMORY ====="
           free -h
-
           echo "===== DISK ====="
           df -h /
 
-          echo "===== TEMPORARY STORAGE ====="
-          df -h "$RUNNER_TEMP"
-
       - name: Check installed tools
+        shell: bash
         run: |
           python3 --version
           git --version
           curl --version | head -n 1
 
-      - name: Confirm cloud execution
+      - name: Install FFmpeg if missing
+        shell: bash
         run: |
-          echo "ClipOrbit cloud runner is working."
-          echo "No video files downloaded."
-          echo "No Mac storage used."
-          echo "Cloud test completed successfully."
+          set -euo pipefail
+
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            echo "Installing FFmpeg..."
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          else
+            echo "FFmpeg is already installed."
+          fi
+
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
+      - name: Render temporary vertical test video
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          WORKDIR=$(mktemp -d "$RUNNER_TEMP/cliporbit.XXXXXX")
+          trap 'rm -rf "$WORKDIR"' EXIT
+
+          OUTPUT="$WORKDIR/cliporbit-test.mp4"
+
+          echo "===== GENERATING TEST VIDEO ====="
+
+          ffmpeg -hide_banner -y \
+            -f lavfi \
+            -i "testsrc2=size=720x1280:rate=30" \
+            -f lavfi \
+            -i "sine=frequency=880:sample_rate=48000" \
+            -t 5 \
+            -c:v libx264 \
+            -preset ultrafast \
+            -crf 28 \
+            -pix_fmt yuv420p \
+            -c:a aac \
+            -b:a 96k \
+            -movflags +faststart \
+            "$OUTPUT"
+
+          echo "===== VIDEO VALIDATION ====="
+
+          ffprobe -v error \
+            -show_entries format=duration,size \
+            -of default=noprint_wrappers=1 \
+            "$OUTPUT"
+
+          ffprobe -v error \
+            -select_streams v:0 \
+            -show_entries stream=width,height,codec_name \
+            -of default=noprint_wrappers=1 \
+            "$OUTPUT"
+
+          echo "===== CLEANUP ====="
+          rm -f "$OUTPUT"
+
+          echo "Temporary video successfully deleted."
