@@ -28,24 +28,82 @@ jobs:
           import os
           import sys
           import json
-          import base64
           from urllib.request import Request, urlopen
           from urllib.parse import urlencode
           from urllib.error import HTTPError, URLError
 
-          app_key = os.environ["DROPBOX_APP_KEY"]
-          app_secret = os.environ["DROPBOX_APP_SECRET"]
-          shared_url = os.environ["DROPBOX_URL"]
+          # =====================================
+          # 1. LOAD ENVIRONMENT SECRETS
+          # =====================================
+
+          app_key = os.environ.get(
+              "DROPBOX_APP_KEY", ""
+          ).strip()
+
+          app_secret = os.environ.get(
+              "DROPBOX_APP_SECRET", ""
+          ).strip()
+
+          shared_url = os.environ.get(
+              "DROPBOX_URL", ""
+          ).strip()
 
           if not all([app_key, app_secret, shared_url]):
-              sys.exit("ERROR: One or more Dropbox secrets are missing.")
-
-          def post_json(url, payload, headers, stage, form_encoded=False):
-              body = (
-                  urlencode(payload).encode("utf-8")
-                  if form_encoded
-                  else json.dumps(payload).encode("utf-8")
+              sys.exit(
+                  "ERROR: One or more Dropbox secrets are missing."
               )
+
+          if not shared_url.startswith(
+              ("https://www.dropbox.com/scl/fo/",
+               "https://www.dropbox.com/sh/")
+          ):
+              sys.exit(
+                  "ERROR: Invalid Dropbox shared-folder URL format."
+              )
+
+          sensitive_values = [
+              app_key,
+              app_secret,
+              shared_url
+          ]
+
+          # =====================================
+          # 2. DROPBOX API REQUEST FUNCTION
+          # =====================================
+
+          def post_dropbox(
+              url,
+              payload,
+              stage,
+              access_token=None,
+              form_encoded=False
+          ):
+
+              if form_encoded:
+                  body = urlencode(payload).encode("utf-8")
+
+                  headers = {
+                      "Content-Type":
+                          "application/x-www-form-urlencoded",
+                      "Accept": "application/json"
+                  }
+
+              else:
+                  if not access_token:
+                      sys.exit(
+                          "ERROR: Missing API access token."
+                      )
+
+                  body = json.dumps(
+                      payload
+                  ).encode("utf-8")
+
+                  headers = {
+                      "Authorization":
+                          f"Bearer {access_token}",
+                      "Content-Type": "application/json",
+                      "Accept": "application/json"
+                  }
 
               request = Request(
                   url,
@@ -55,113 +113,305 @@ jobs:
               )
 
               try:
-                  with urlopen(request, timeout=25) as response:
-                      return json.loads(response.read().decode("utf-8"))
+                  with urlopen(
+                      request,
+                      timeout=20
+                  ) as response:
+
+                      response_body = response.read()
+
+                      return json.loads(
+                          response_body.decode("utf-8")
+                      )
 
               except HTTPError as exc:
+
                   request_id = exc.headers.get(
-                      "X-Dropbox-Request-Id", "unavailable"
+                      "X-Dropbox-Request-Id",
+                      "unavailable"
                   )
 
-                  summary = ""
+                  raw_body = exc.read().decode(
+                      "utf-8",
+                      errors="replace"
+                  )
 
                   try:
-                      error_body = json.loads(
-                          exc.read().decode("utf-8")
-                      )
-                      summary = error_body.get("error_summary", "")
+                      error_body = json.loads(raw_body)
                   except Exception:
-                      pass
+                      error_body = {}
 
-                  for secret in (app_key, app_secret, shared_url):
-                      summary = summary.replace(secret, "[REDACTED]")
+                  error_value = error_body.get(
+                      "error", ""
+                  )
 
-                  print(f"ERROR: {stage} failed (HTTP {exc.code}).")
-                  print(f"Dropbox request ID: {request_id}")
+                  if isinstance(error_value, dict):
+                      error_code = (
+                          error_value.get(".tag")
+                          or error_value.get("tag")
+                          or error_value.get("error")
+                          or "UNKNOWN"
+                      )
+                  else:
+                      error_code = error_value or "UNKNOWN"
 
-                  if summary:
-                      print(f"Dropbox error: {summary[:160]}")
+                  detail = (
+                      error_body.get("error_description")
+                      or error_body.get("error_summary")
+                      or ""
+                  )
+
+                  if not detail and isinstance(
+                      error_value, dict
+                  ):
+                      detail = (
+                          error_value.get("error_summary")
+                          or error_value.get("error_description")
+                          or ""
+                      )
+
+                  error_code = str(error_code)
+                  detail = str(detail)
+
+                  for secret in sensitive_values:
+                      error_code = error_code.replace(
+                          secret, "[REDACTED]"
+                      )
+
+                      detail = detail.replace(
+                          secret, "[REDACTED]"
+                      )
+
+                  print(
+                      f"ERROR: {stage} failed "
+                      f"(HTTP {exc.code})."
+                  )
+
+                  print(
+                      f"Dropbox request ID: {request_id}"
+                  )
+
+                  print(
+                      f"Dropbox error code: {error_code}"
+                  )
+
+                  print(
+                      f"Dropbox details: {detail[:200]}"
+                  )
 
                   sys.exit(1)
 
               except (URLError, TimeoutError) as exc:
-                  print(f"ERROR: {stage} network request failed.")
+
+                  print(
+                      f"ERROR: {stage} network request failed."
+                  )
+
                   print(type(exc).__name__)
                   sys.exit(1)
 
+              except (json.JSONDecodeError, UnicodeDecodeError):
+
+                  print(
+                      f"ERROR: {stage} returned an invalid response."
+                  )
+
+                  sys.exit(1)
+
+          # =====================================
+          # 3. OAUTH AUTHENTICATION
+          # =====================================
+
           print("=== CLIPORBIT DROPBOX INVENTORY ===")
-          print("Step 1: Requesting temporary API access...")
 
-          basic_auth = base64.b64encode(
-              f"{app_key}:{app_secret}".encode()
-          ).decode()
+          print(
+              "Step 1: Requesting temporary API access..."
+          )
 
-          token_data = post_json(
+          token_data = post_dropbox(
               "https://api.dropboxapi.com/oauth2/token",
-              {"grant_type": "client_credentials"},
+
               {
-                  "Authorization": f"Basic {basic_auth}",
-                  "Content-Type": "application/x-www-form-urlencoded"
+                  "grant_type": "client_credentials",
+                  "client_id": app_key,
+                  "client_secret": app_secret
               },
+
               "OAuth authentication",
+
               form_encoded=True
           )
 
-          access_token = token_data.get("access_token")
+          access_token = token_data.get(
+              "access_token"
+          )
 
           if not access_token:
-              sys.exit("ERROR: Dropbox did not return an access token.")
+              sys.exit(
+                  "ERROR: Dropbox did not return an access token."
+              )
 
-          print("OAuth authentication successful.")
-          print("Step 2: Requesting shared-folder metadata...")
+          sensitive_values.append(access_token)
 
-          result = post_json(
+          print(
+              "OAuth authentication successful."
+          )
+
+          # =====================================
+          # 4. LIST SHARED FOLDER CONTENTS
+          # =====================================
+
+          print(
+              "Step 2: Requesting shared-folder metadata..."
+          )
+
+          result = post_dropbox(
               "https://api.dropboxapi.com/2/files/list_folder",
+
               {
                   "path": "",
                   "recursive": False,
                   "limit": 200,
-                  "shared_link": {"url": shared_url}
+                  "shared_link": {
+                      "url": shared_url
+                  }
               },
-              {
-                  "Authorization": f"Bearer {access_token}",
-                  "Content-Type": "application/json"
-              },
-              "Shared-folder inventory"
+
+              "Shared-folder inventory",
+
+              access_token=access_token
           )
 
-          entries = result.get("entries", [])
+          # =====================================
+          # 5. HANDLE PAGINATION
+          # =====================================
+
+          entries = list(
+              result.get("entries", [])
+          )
+
+          has_more = result.get(
+              "has_more", False
+          )
+
+          page_count = 1
+          max_pages = 5
+
+          while has_more and page_count < max_pages:
+
+              cursor = result.get("cursor")
+
+              if not cursor:
+                  print(
+                      "WARNING: Pagination cursor missing."
+                  )
+                  break
+
+              print(
+                  f"Retrieving metadata page {page_count + 1}..."
+              )
+
+              result = post_dropbox(
+                  "https://api.dropboxapi.com/2/files/list_folder/continue",
+
+                  {
+                      "cursor": cursor
+                  },
+
+                  "Folder pagination",
+
+                  access_token=access_token
+              )
+
+              entries.extend(
+                  result.get("entries", [])
+              )
+
+              has_more = result.get(
+                  "has_more", False
+              )
+
+              page_count += 1
+
+          # =====================================
+          # 6. DISPLAY EPISODE INVENTORY
+          # =====================================
+
           file_count = 0
           folder_count = 0
 
-          print("\n=== AVAILABLE EPISODE FILES ===")
+          print(
+              "\n=== AVAILABLE EPISODE FILES ==="
+          )
 
           for entry in entries:
-              name = entry.get("name", "Unnamed")
-              kind = entry.get(".tag", "unknown")
+
+              name = entry.get(
+                  "name", "Unnamed"
+              )
+
+              kind = entry.get(
+                  ".tag", "unknown"
+              )
 
               if kind == "file":
+
                   file_count += 1
-                  size = entry.get("size", 0)
-                  modified = entry.get("server_modified", "Unknown")
+
+                  size = entry.get(
+                      "size", 0
+                  )
+
+                  modified = entry.get(
+                      "server_modified", "Unknown"
+                  )
 
                   print(
-                      f"FILE | {name} | {size:,} bytes "
-                      f"| {modified}"
+                      f"FILE | {json.dumps(name, ensure_ascii=False)} "
+                      f"| {size:,} bytes | {modified}"
                   )
 
               elif kind == "folder":
-                  folder_count += 1
-                  print(f"FOLDER | {name}")
 
-          print("\n=== INVENTORY SUMMARY ===")
-          print(f"Files found: {file_count}")
-          print(f"Folders found: {folder_count}")
-          print(f"Entries returned: {len(entries)}")
+                  folder_count += 1
+
+                  print(
+                      f"FOLDER | {json.dumps(name, ensure_ascii=False)}"
+                  )
+
+          # =====================================
+          # 7. FINAL SUMMARY
+          # =====================================
+
           print(
-              f"More entries available: "
-              f"{result.get('has_more', False)}"
+              "\n=== INVENTORY SUMMARY ==="
           )
-          print("No video files were downloaded.")
-          print("DROPBOX INVENTORY CHECK COMPLETED")
+
+          print(
+              f"Files found: {file_count}"
+          )
+
+          print(
+              f"Folders found: {folder_count}"
+          )
+
+          print(
+              f"Entries returned: {len(entries)}"
+          )
+
+          print(
+              f"Pages retrieved: {page_count}"
+          )
+
+          print(
+              f"More entries available: {has_more}"
+          )
+
+          print(
+              "No video files were downloaded."
+          )
+
+          print(
+              "DROPBOX INVENTORY CHECK COMPLETED"
+          )
           PY
