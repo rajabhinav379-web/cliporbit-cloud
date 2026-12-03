@@ -1,0 +1,167 @@
+
+name: ClipOrbit Dropbox Episode Inventory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    name: Inspect First Press Episodes
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Retrieve Dropbox folder inventory
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+          DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
+          DROPBOX_URL: ${{ secrets.FIRST_PRESS_DROPBOX_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+
+          python - <<'PY'
+          import os
+          import sys
+          import json
+          import base64
+          from urllib.request import Request, urlopen
+          from urllib.parse import urlencode
+          from urllib.error import HTTPError, URLError
+
+          app_key = os.environ["DROPBOX_APP_KEY"]
+          app_secret = os.environ["DROPBOX_APP_SECRET"]
+          shared_url = os.environ["DROPBOX_URL"]
+
+          if not all([app_key, app_secret, shared_url]):
+              sys.exit("ERROR: One or more Dropbox secrets are missing.")
+
+          def post_json(url, payload, headers, stage, form_encoded=False):
+              body = (
+                  urlencode(payload).encode("utf-8")
+                  if form_encoded
+                  else json.dumps(payload).encode("utf-8")
+              )
+
+              request = Request(
+                  url,
+                  data=body,
+                  headers=headers,
+                  method="POST"
+              )
+
+              try:
+                  with urlopen(request, timeout=25) as response:
+                      return json.loads(response.read().decode("utf-8"))
+
+              except HTTPError as exc:
+                  request_id = exc.headers.get(
+                      "X-Dropbox-Request-Id", "unavailable"
+                  )
+
+                  summary = ""
+
+                  try:
+                      error_body = json.loads(
+                          exc.read().decode("utf-8")
+                      )
+                      summary = error_body.get("error_summary", "")
+                  except Exception:
+                      pass
+
+                  for secret in (app_key, app_secret, shared_url):
+                      summary = summary.replace(secret, "[REDACTED]")
+
+                  print(f"ERROR: {stage} failed (HTTP {exc.code}).")
+                  print(f"Dropbox request ID: {request_id}")
+
+                  if summary:
+                      print(f"Dropbox error: {summary[:160]}")
+
+                  sys.exit(1)
+
+              except (URLError, TimeoutError) as exc:
+                  print(f"ERROR: {stage} network request failed.")
+                  print(type(exc).__name__)
+                  sys.exit(1)
+
+          print("=== CLIPORBIT DROPBOX INVENTORY ===")
+          print("Step 1: Requesting temporary API access...")
+
+          basic_auth = base64.b64encode(
+              f"{app_key}:{app_secret}".encode()
+          ).decode()
+
+          token_data = post_json(
+              "https://api.dropboxapi.com/oauth2/token",
+              {"grant_type": "client_credentials"},
+              {
+                  "Authorization": f"Basic {basic_auth}",
+                  "Content-Type": "application/x-www-form-urlencoded"
+              },
+              "OAuth authentication",
+              form_encoded=True
+          )
+
+          access_token = token_data.get("access_token")
+
+          if not access_token:
+              sys.exit("ERROR: Dropbox did not return an access token.")
+
+          print("OAuth authentication successful.")
+          print("Step 2: Requesting shared-folder metadata...")
+
+          result = post_json(
+              "https://api.dropboxapi.com/2/files/list_folder",
+              {
+                  "path": "",
+                  "recursive": False,
+                  "limit": 200,
+                  "shared_link": {"url": shared_url}
+              },
+              {
+                  "Authorization": f"Bearer {access_token}",
+                  "Content-Type": "application/json"
+              },
+              "Shared-folder inventory"
+          )
+
+          entries = result.get("entries", [])
+          file_count = 0
+          folder_count = 0
+
+          print("\n=== AVAILABLE EPISODE FILES ===")
+
+          for entry in entries:
+              name = entry.get("name", "Unnamed")
+              kind = entry.get(".tag", "unknown")
+
+              if kind == "file":
+                  file_count += 1
+                  size = entry.get("size", 0)
+                  modified = entry.get("server_modified", "Unknown")
+
+                  print(
+                      f"FILE | {name} | {size:,} bytes "
+                      f"| {modified}"
+                  )
+
+              elif kind == "folder":
+                  folder_count += 1
+                  print(f"FOLDER | {name}")
+
+          print("\n=== INVENTORY SUMMARY ===")
+          print(f"Files found: {file_count}")
+          print(f"Folders found: {folder_count}")
+          print(f"Entries returned: {len(entries)}")
+          print(
+              f"More entries available: "
+              f"{result.get('has_more', False)}"
+          )
+          print("No video files were downloaded.")
+          print("DROPBOX INVENTORY CHECK COMPLETED")
+          PY
