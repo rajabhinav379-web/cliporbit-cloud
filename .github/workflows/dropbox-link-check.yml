@@ -1,0 +1,67 @@
+
+name: ClipOrbit Dropbox Connection Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-dropbox:
+    name: Check Dropbox Shared Folder
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Verify Dropbox link accessibility
+        env:
+          DROPBOX_URL: ${{ secrets.FIRST_PRESS_DROPBOX_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+
+          if [[ -z "${DROPBOX_URL:-}" ]]; then
+            echo "ERROR: Dropbox secret is missing."
+            exit 1
+          fi
+
+          case "$DROPBOX_URL" in
+            https://www.dropbox.com/scl/fo/*|https://www.dropbox.com/sh/*)
+              ;;
+            *)
+              echo "ERROR: Unexpected Dropbox folder link format."
+              exit 1
+              ;;
+          esac
+
+          echo "Checking Dropbox shared-folder accessibility..."
+
+          RESULT=$(curl \
+            --location \
+            --silent \
+            --show-error \
+            --output /dev/null \
+            --write-out '%{http_code}|%{content_type}|%{size_download}' \
+            --max-time 60 \
+            "$DROPBOX_URL")
+
+          IFS='|' read -r STATUS CONTENT_TYPE SIZE <<< "$RESULT"
+
+          echo "HTTP status: $STATUS"
+          echo "Content type: $CONTENT_TYPE"
+          echo "Preview response bytes: $SIZE"
+
+          if [[ "$STATUS" != "200" ]]; then
+            echo "ERROR: Dropbox link was not accessible."
+            exit 1
+          fi
+
+          if [[ "$CONTENT_TYPE" != text/html* ]]; then
+            echo "ERROR: Expected a folder preview page."
+            exit 1
+          fi
+
+          echo "DROPBOX SHARED-LINK ACCESS CHECK PASSED"
+          echo "No video files were downloaded."
