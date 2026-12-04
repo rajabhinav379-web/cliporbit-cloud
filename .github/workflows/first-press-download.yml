@@ -1,4 +1,3 @@
-
 name: ClipOrbit First Press Download Test
 
 on:
@@ -9,16 +8,18 @@ permissions:
 
 jobs:
   download:
-    name: Download, Inspect and Transcribe Lauren Episode
+    name: Download, Inspect, Transcribe and Detect Moments
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
+      # Check out the repository so engine/detect_moments.py is available.
+      - name: Checkout ClipOrbit repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      # =========================================
-      # STEP 0: SET UP PYTHON
-      # =========================================
-
+      # Set up the Python runtime used by the download and transcription scripts.
       - name: Set up Python 3.12
         uses: actions/setup-python@v7
         with:
@@ -80,20 +81,16 @@ jobs:
               request_id = exc.headers.get(
                   "X-Dropbox-Request-Id", "unavailable"
               )
-
               try:
                   body = json.loads(
                       exc.read().decode("utf-8", errors="replace")
                   )
               except Exception:
                   body = {}
-
               print(f"ERROR: {stage} failed (HTTP {exc.code}).")
               print(f"Dropbox request ID: {request_id}")
               print("Dropbox response: " + redact(body)[:300])
               sys.exit(1)
-
-          # OAUTH AUTHENTICATION
 
           print("=== CLIPORBIT DOWNLOAD PIPELINE ===")
           print("Step 1: Authenticating with Dropbox...")
@@ -116,28 +113,21 @@ jobs:
                   token_data = json.loads(
                       response.read().decode("utf-8")
                   )
-
           except HTTPError as exc:
               report_http_error("Dropbox OAuth", exc)
-
           except (URLError, TimeoutError) as exc:
               print("ERROR: Dropbox authentication network failure.")
               print(type(exc).__name__)
               sys.exit(1)
 
           access_token = token_data.get("access_token")
-
           if not access_token:
               sys.exit("ERROR: No Dropbox access token received.")
 
           SENSITIVE_VALUES.append(access_token)
-
           print("Dropbox authentication successful.")
 
-          # SHARED-LINK DOWNLOAD
-
           print("Step 2: Requesting Lauren episode...")
-
           api_arguments = {
               "url": SHARED_URL,
               "path": "/Lauren Episode.mp4"
@@ -157,8 +147,6 @@ jobs:
               method="POST"
           )
 
-          # DOWNLOAD
-
           print("Step 3: Downloading video...")
           print("Target storage: Temporary GitHub runner")
 
@@ -168,18 +156,15 @@ jobs:
 
           try:
               with urlopen(download_request, timeout=90) as response:
-
                   metadata_header = response.headers.get(
                       "Dropbox-API-Result", "{}"
                   )
-
                   try:
                       metadata = json.loads(metadata_header)
                   except json.JSONDecodeError:
                       metadata = {}
 
                   expected = int(metadata.get("size", 0) or 0)
-
                   if expected > MAX_BYTES:
                       raise RuntimeError(
                           "File exceeds download size limit."
@@ -188,41 +173,32 @@ jobs:
                   with open(PARTIAL, "wb") as output_file:
                       while True:
                           chunk = response.read(1024 * 1024)
-
                           if not chunk:
                               break
-
                           received += len(chunk)
-
                           if received > MAX_BYTES:
                               raise RuntimeError(
                                   "Download exceeded size limit."
                               )
-
                           output_file.write(chunk)
 
               actual_size = PARTIAL.stat().st_size
-
               if actual_size == 0:
                   raise RuntimeError("Downloaded file is empty.")
-
               if expected and actual_size != expected:
                   raise RuntimeError("Download size mismatch.")
-
               PARTIAL.replace(OUTPUT)
 
           except HTTPError as exc:
               if PARTIAL.exists():
                   PARTIAL.unlink()
               report_http_error("Shared-link download", exc)
-
           except (URLError, TimeoutError, RuntimeError) as exc:
               if PARTIAL.exists():
                   PARTIAL.unlink()
               print("ERROR: Download validation failed.")
               print(redact(exc))
               sys.exit(1)
-
           except OSError as exc:
               if PARTIAL.exists():
                   PARTIAL.unlink()
@@ -231,18 +207,17 @@ jobs:
               sys.exit(1)
 
           elapsed = time.time() - start_time
-
           print("\n=== DOWNLOAD VALIDATION ===")
           print(f"Filename: {FILENAME}")
           print(f"Downloaded bytes: {received:,}")
-          print(f"Dropbox expected bytes: {expected:,}")
+          print(f"Dropbox expected bytes: {expected}")
           print(f"Download duration: {elapsed:.1f} seconds")
           print("File size validation: PASSED")
           print("FIRST PRESS DOWNLOAD TEST COMPLETED")
           PY
 
       # =========================================
-      # STEP 2: INSTALL FFMPEG AND INSPECT VIDEO
+      # STEP 2: FFPROBE VIDEO INSPECTION
       # =========================================
 
       - name: Inspect downloaded video with FFprobe
@@ -281,12 +256,10 @@ jobs:
 
           fmt = data.get("format", {})
           streams = data.get("streams", [])
-
           video = next(
               (s for s in streams if s.get("codec_type") == "video"),
               None
           )
-
           audio = next(
               (s for s in streams if s.get("codec_type") == "audio"),
               None
@@ -303,20 +276,15 @@ jobs:
               sys.exit("ERROR: Invalid video metadata.")
 
           divisor = math.gcd(width, height)
-
           print("\n=== VIDEO METADATA REPORT ===")
           print(f"Duration: {duration:.2f} seconds")
           print(f"Resolution: {width}x{height}")
-          print(
-              f"Aspect ratio: "
-              f"{width // divisor}:{height // divisor}"
-          )
+          print(f"Aspect ratio: {width // divisor}:{height // divisor}")
           print(f"Video codec: {video.get('codec_name')}")
           print(f"Frame rate: {video.get('avg_frame_rate')}")
           print(f"Audio codec: {audio.get('codec_name')}")
           print(f"Sample rate: {audio.get('sample_rate')} Hz")
           print(f"Audio channels: {audio.get('channels')}")
-
           print("VIDEO METADATA INSPECTION PASSED")
           PY
 
@@ -337,6 +305,11 @@ jobs:
             exit 1
           fi
 
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            echo "ERROR: FFmpeg is not installed."
+            exit 1
+          fi
+
           ffmpeg -nostdin \
             -hide_banner \
             -loglevel error \
@@ -354,16 +327,14 @@ jobs:
           fi
 
           echo "=== AUDIO VALIDATION ==="
-
           ffprobe -v error \
             -show_entries stream=codec_name,sample_rate,channels \
             -of default=noprint_wrappers=1 \
             "$AUDIO"
-
           echo "AUDIO EXTRACTION PASSED"
 
       # =========================================
-      # STEP 4: INSTALL COMPATIBLE WHISPER
+      # STEP 4: INSTALL FASTER-WHISPER + PIN PYAV
       # =========================================
 
       - name: Install compatible faster-whisper
@@ -372,9 +343,6 @@ jobs:
           set -euo pipefail
 
           python -m pip install --upgrade pip
-
-          echo "Installing compatible PyAV and Whisper versions..."
-
           python -m pip install \
             --no-cache-dir \
             "av==18.1.0" \
@@ -383,8 +351,6 @@ jobs:
           python -m pip check
 
           python - <<'PY'
-          import av
-          import faster_whisper
           from importlib.metadata import version
 
           av_version = version("av")
@@ -394,19 +360,16 @@ jobs:
           print(f"PyAV version: {av_version}")
           print(f"faster-whisper version: {whisper_version}")
 
-          assert av_version == "18.1.0", (
-              f"Unexpected PyAV version: {av_version}"
-          )
-
-          assert whisper_version == "1.2.1", (
-              f"Unexpected Whisper version: {whisper_version}"
-          )
+          if av_version != "18.1.0":
+              raise SystemExit("Unexpected PyAV version.")
+          if whisper_version != "1.2.1":
+              raise SystemExit("Unexpected faster-whisper version.")
 
           print("DEPENDENCY COMPATIBILITY PASSED")
           PY
 
       # =========================================
-      # STEP 5: AI TRANSCRIPTION
+      # STEP 5: WHISPER TRANSCRIPTION
       # =========================================
 
       - name: Transcribe episode with Whisper
@@ -429,21 +392,15 @@ jobs:
           from faster_whisper import WhisperModel
 
           AUDIO = Path("/tmp/cliporbit/lauren-audio.wav")
-
           OUTPUT_DIR = Path("/tmp/cliporbit/transcript")
           OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-          MODEL_SIZE = os.environ.get(
-              "WHISPER_MODEL", "small"
-          )
-
+          MODEL_SIZE = os.environ.get("WHISPER_MODEL", "small")
           MODEL_CACHE = Path("/tmp/cliporbit/hf-cache")
           MODEL_CACHE.mkdir(parents=True, exist_ok=True)
 
           if not AUDIO.exists() or AUDIO.stat().st_size == 0:
               sys.exit("ERROR: Audio file is missing or empty.")
-
-          # LOAD MODEL
 
           print("=== CLIPORBIT AI TRANSCRIPTION ===")
           print(f"Model: {MODEL_SIZE}")
@@ -453,7 +410,6 @@ jobs:
           print("Voice activity detection: Enabled")
 
           print("\nLoading Whisper model...")
-
           model = WhisperModel(
               MODEL_SIZE,
               device="cpu",
@@ -462,15 +418,10 @@ jobs:
               num_workers=1,
               download_root=str(MODEL_CACHE)
           )
-
           print("Whisper model loaded successfully.")
 
-          # TRANSCRIBE
-
           print("\nStarting transcription...")
-
           start_time = time.time()
-
           segments, info = model.transcribe(
               str(AUDIO),
               beam_size=5,
@@ -482,24 +433,13 @@ jobs:
           transcript_segments = []
           transcript_text = []
           srt_entries = []
-
           word_count = 0
 
           def srt_time(seconds):
               milliseconds = round(seconds * 1000)
-
-              hours, remainder = divmod(
-                  milliseconds, 3600000
-              )
-
-              minutes, remainder = divmod(
-                  remainder, 60000
-              )
-
-              seconds_part, milliseconds = divmod(
-                  remainder, 1000
-              )
-
+              hours, remainder = divmod(milliseconds, 3600000)
+              minutes, remainder = divmod(remainder, 60000)
+              seconds_part, milliseconds = divmod(remainder, 1000)
               return (
                   f"{hours:02d}:"
                   f"{minutes:02d}:"
@@ -507,26 +447,20 @@ jobs:
                   f"{milliseconds:03d}"
               )
 
-          # Iterating over generator performs transcription.
-
-          for index, segment in enumerate(segments, start=1):
-
+          # Iterating over this generator performs transcription.
+          for segment in segments:
               text = segment.text.strip()
-
               if not text:
                   continue
 
               words = []
-
               for word in segment.words or []:
-
                   words.append({
                       "text": word.word,
                       "start": word.start,
                       "end": word.end,
                       "probability": word.probability
                   })
-
                   word_count += 1
 
               segment_data = {
@@ -536,14 +470,11 @@ jobs:
                   "text": text,
                   "words": words
               }
-
               transcript_segments.append(segment_data)
 
               transcript_text.append(
-                  f"[{segment.start:.2f} - {segment.end:.2f}] "
-                  f"{text}"
+                  f"[{segment.start:.2f} - {segment.end:.2f}] {text}"
               )
-
               srt_entries.append(
                   f"{len(srt_entries) + 1}\n"
                   f"{srt_time(segment.start)} --> "
@@ -553,31 +484,22 @@ jobs:
 
               if len(transcript_segments) % 20 == 0:
                   print(
-                      f"Processed "
-                      f"{len(transcript_segments)} segments..."
+                      f"Processed {len(transcript_segments)} segments..."
                   )
 
           elapsed = time.time() - start_time
-
           if not transcript_segments:
-              sys.exit(
-                  "ERROR: Whisper returned no transcript segments."
-              )
-
-          # SAVE FILES
+              sys.exit("ERROR: Whisper returned no transcript segments.")
 
           transcript_txt = OUTPUT_DIR / "transcript.txt"
           transcript_srt = OUTPUT_DIR / "transcript.srt"
           transcript_json = OUTPUT_DIR / "transcript.json"
 
           transcript_txt.write_text(
-              "\n".join(transcript_text),
-              encoding="utf-8"
+              "\n".join(transcript_text), encoding="utf-8"
           )
-
           transcript_srt.write_text(
-              "\n".join(srt_entries),
-              encoding="utf-8"
+              "\n".join(srt_entries), encoding="utf-8"
           )
 
           full_transcript = {
@@ -593,100 +515,95 @@ jobs:
               "word_count": word_count,
               "segments": transcript_segments
           }
-
           transcript_json.write_text(
-              json.dumps(
-                  full_transcript,
-                  indent=2,
-                  ensure_ascii=False
-              ),
+              json.dumps(full_transcript, indent=2, ensure_ascii=False),
               encoding="utf-8"
           )
-
-          # COPY VIDEO METADATA
 
           metadata_source = Path(
               "/tmp/cliporbit/video-metadata.json"
           )
-
           if metadata_source.exists():
               (OUTPUT_DIR / "video-metadata.json").write_text(
                   metadata_source.read_text(encoding="utf-8"),
                   encoding="utf-8"
               )
 
-          # VALIDATE OUTPUTS
-
           for output_file in [
-              transcript_txt,
-              transcript_srt,
-              transcript_json
+              transcript_txt, transcript_srt, transcript_json
           ]:
-              if not output_file.exists():
-                  sys.exit(
-                      f"ERROR: Missing {output_file.name}"
-                  )
-
-              if output_file.stat().st_size == 0:
-                  sys.exit(
-                      f"ERROR: Empty {output_file.name}"
-                  )
-
-          # FINAL REPORT
+              if not output_file.exists() or output_file.stat().st_size == 0:
+                  sys.exit(f"ERROR: Missing or empty {output_file.name}")
 
           print("\n=== TRANSCRIPTION SUMMARY ===")
           print(f"Detected language: {info.language}")
-
-          print(
-              f"Language probability: "
-              f"{info.language_probability}"
-          )
-
-          print(
-              f"Audio duration: {info.duration} seconds"
-          )
-
-          print(
-              f"Transcript segments: "
-              f"{len(transcript_segments)}"
-          )
-
+          print(f"Language probability: {info.language_probability}")
+          print(f"Audio duration: {info.duration} seconds")
+          print(f"Transcript segments: {len(transcript_segments)}")
           print(f"Words transcribed: {word_count}")
-
-          print(
-              f"Transcription processing time: "
-              f"{elapsed:.1f} seconds"
-          )
+          print(f"Transcription processing time: {elapsed:.1f} seconds")
 
           print("\n=== TRANSCRIPT PREVIEW ===")
-
           for item in transcript_segments[:5]:
               print(
-                  f"[{item['start']:.2f}s - "
-                  f"{item['end']:.2f}s] "
+                  f"[{item['start']:.2f}s - {item['end']:.2f}s] "
                   f"{item['text'][:250]}"
               )
 
           print("\n=== OUTPUT FILES ===")
-
           for output_file in sorted(OUTPUT_DIR.iterdir()):
               if output_file.is_file():
                   print(
                       f"{output_file.name} | "
                       f"{output_file.stat().st_size:,} bytes"
                   )
-
-          print("\nWHISPER TRANSCRIPTION PASSED")
+          print("WHISPER TRANSCRIPTION PASSED")
           PY
 
       # =========================================
-      # STEP 6: UPLOAD RESULTS
+      # STEP 6: DETECT AND RANK BUSINESS MOMENTS
       # =========================================
 
-      - name: Upload transcription results
+      - name: Detect and rank business moments
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TRANSCRIPT="/tmp/cliporbit/transcript/transcript.json"
+          OUTPUT_DIR="/tmp/cliporbit/transcript/candidates"
+          DETECTOR="engine/detect_moments.py"
+
+          if [ ! -s "$TRANSCRIPT" ]; then
+            echo "ERROR: Whisper transcript JSON is missing or empty."
+            exit 1
+          fi
+
+          if [ ! -s "$DETECTOR" ]; then
+            echo "ERROR: Business moment detector not found in repository."
+            exit 1
+          fi
+
+          echo "=== CLIPORBIT BUSINESS MOMENT DETECTION ==="
+          python "$DETECTOR" \
+            --transcript "$TRANSCRIPT" \
+            --output-dir "$OUTPUT_DIR" \
+            --min-duration 30 \
+            --max-duration 60 \
+            --max-candidates 12
+
+          test -s "$OUTPUT_DIR/detected-moments.json"
+          test -s "$OUTPUT_DIR/detected-moments.csv"
+
+          echo "DETECTION REPORT VALIDATION PASSED"
+
+      # =========================================
+      # STEP 7: UPLOAD TRANSCRIPT + DETECTION REPORTS
+      # =========================================
+
+      - name: Upload transcription and candidate results
         uses: actions/upload-artifact@v7
         with:
-          name: lauren-episode-transcription-${{ github.run_number }}
+          name: lauren-episode-analysis-${{ github.run_number }}
           path: /tmp/cliporbit/transcript/
           if-no-files-found: error
           retention-days: 30
