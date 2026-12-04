@@ -53,7 +53,6 @@ jobs:
           SHARED_URL = os.environ.get("DROPBOX_URL", "").strip()
 
           FILENAME = "Lauren Episode.mp4"
-          RELATIVE_PATH = "/" + FILENAME
           MAX_BYTES = 1_200_000_000
 
           WORK_DIR = Path("/tmp/cliporbit")
@@ -138,11 +137,10 @@ jobs:
           # SHARED-LINK DOWNLOAD
 
           print("Step 2: Requesting Lauren episode...")
-          print(f"Selected file: {FILENAME}")
 
           api_arguments = {
               "url": SHARED_URL,
-              "path": RELATIVE_PATH
+              "path": "/Lauren Episode.mp4"
           }
 
           download_request = Request(
@@ -184,7 +182,7 @@ jobs:
 
                   if expected > MAX_BYTES:
                       raise RuntimeError(
-                          "File exceeds configured download size limit."
+                          "File exceeds download size limit."
                       )
 
                   with open(PARTIAL, "wb") as output_file:
@@ -209,9 +207,7 @@ jobs:
                   raise RuntimeError("Downloaded file is empty.")
 
               if expected and actual_size != expected:
-                  raise RuntimeError(
-                      "Downloaded size does not match Dropbox metadata."
-                  )
+                  raise RuntimeError("Download size mismatch.")
 
               PARTIAL.replace(OUTPUT)
 
@@ -241,16 +237,12 @@ jobs:
           print(f"Downloaded bytes: {received:,}")
           print(f"Dropbox expected bytes: {expected:,}")
           print(f"Download duration: {elapsed:.1f} seconds")
-
-          if expected and received != expected:
-              sys.exit("ERROR: Download size mismatch.")
-
           print("File size validation: PASSED")
           print("FIRST PRESS DOWNLOAD TEST COMPLETED")
           PY
 
       # =========================================
-      # STEP 2: INSTALL AND RUN FFPROBE
+      # STEP 2: INSTALL FFMPEG AND INSPECT VIDEO
       # =========================================
 
       - name: Inspect downloaded video with FFprobe
@@ -312,14 +304,13 @@ jobs:
 
           divisor = math.gcd(width, height)
 
-          aspect_ratio = (
-              f"{width // divisor}:{height // divisor}"
-          )
-
           print("\n=== VIDEO METADATA REPORT ===")
           print(f"Duration: {duration:.2f} seconds")
           print(f"Resolution: {width}x{height}")
-          print(f"Aspect ratio: {aspect_ratio}")
+          print(
+              f"Aspect ratio: "
+              f"{width // divisor}:{height // divisor}"
+          )
           print(f"Video codec: {video.get('codec_name')}")
           print(f"Frame rate: {video.get('avg_frame_rate')}")
           print(f"Audio codec: {audio.get('codec_name')}")
@@ -333,7 +324,7 @@ jobs:
       # STEP 3: EXTRACT AUDIO
       # =========================================
 
-      - name: Extract audio for AI transcription
+      - name: Extract audio for transcription
         shell: bash
         run: |
           set -euo pipefail
@@ -345,13 +336,6 @@ jobs:
             echo "ERROR: Source video is missing."
             exit 1
           fi
-
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            echo "ERROR: FFmpeg is not installed."
-            exit 1
-          fi
-
-          echo "=== CLIPORBIT AUDIO EXTRACTION ==="
 
           ffmpeg -nostdin \
             -hide_banner \
@@ -369,8 +353,6 @@ jobs:
             exit 1
           fi
 
-          echo "Audio extraction successful."
-
           echo "=== AUDIO VALIDATION ==="
 
           ffprobe -v error \
@@ -381,23 +363,47 @@ jobs:
           echo "AUDIO EXTRACTION PASSED"
 
       # =========================================
-      # STEP 4: INSTALL FASTER-WHISPER
+      # STEP 4: INSTALL COMPATIBLE WHISPER
       # =========================================
 
-      - name: Install faster-whisper
+      - name: Install compatible faster-whisper
         shell: bash
         run: |
           set -euo pipefail
 
           python -m pip install --upgrade pip
 
+          echo "Installing compatible PyAV and Whisper versions..."
+
           python -m pip install \
+            --no-cache-dir \
+            "av==18.1.0" \
             "faster-whisper==1.2.1"
 
           python -m pip check
 
-          python -c \
-            "from faster_whisper import WhisperModel; print('Faster-whisper installation successful.')"
+          python - <<'PY'
+          import av
+          import faster_whisper
+          from importlib.metadata import version
+
+          av_version = version("av")
+          whisper_version = version("faster-whisper")
+
+          print("=== TRANSCRIPTION DEPENDENCY CHECK ===")
+          print(f"PyAV version: {av_version}")
+          print(f"faster-whisper version: {whisper_version}")
+
+          assert av_version == "18.1.0", (
+              f"Unexpected PyAV version: {av_version}"
+          )
+
+          assert whisper_version == "1.2.1", (
+              f"Unexpected Whisper version: {whisper_version}"
+          )
+
+          print("DEPENDENCY COMPATIBILITY PASSED")
+          PY
 
       # =========================================
       # STEP 5: AI TRANSCRIPTION
@@ -409,6 +415,7 @@ jobs:
           HF_HOME: /tmp/cliporbit/hf-cache
           OMP_NUM_THREADS: "2"
           OPENBLAS_NUM_THREADS: "1"
+          HF_HUB_DISABLE_TELEMETRY: "1"
         shell: bash
         run: |
           set -euo pipefail
@@ -421,10 +428,6 @@ jobs:
           from pathlib import Path
           from faster_whisper import WhisperModel
 
-          # =====================================
-          # CONFIGURATION
-          # =====================================
-
           AUDIO = Path("/tmp/cliporbit/lauren-audio.wav")
 
           OUTPUT_DIR = Path("/tmp/cliporbit/transcript")
@@ -435,18 +438,14 @@ jobs:
           )
 
           MODEL_CACHE = Path("/tmp/cliporbit/hf-cache")
-
           MODEL_CACHE.mkdir(parents=True, exist_ok=True)
 
           if not AUDIO.exists() or AUDIO.stat().st_size == 0:
               sys.exit("ERROR: Audio file is missing or empty.")
 
-          # =====================================
           # LOAD MODEL
-          # =====================================
 
           print("=== CLIPORBIT AI TRANSCRIPTION ===")
-
           print(f"Model: {MODEL_SIZE}")
           print("Device: CPU")
           print("Compute type: INT8")
@@ -466,9 +465,7 @@ jobs:
 
           print("Whisper model loaded successfully.")
 
-          # =====================================
-          # TRANSCRIBE AUDIO
-          # =====================================
+          # TRANSCRIBE
 
           print("\nStarting transcription...")
 
@@ -482,12 +479,7 @@ jobs:
               condition_on_previous_text=False
           )
 
-          # IMPORTANT:
-          # faster-whisper returns a generator.
-          # Iterating over it performs transcription.
-
           transcript_segments = []
-
           transcript_text = []
           srt_entries = []
 
@@ -515,6 +507,8 @@ jobs:
                   f"{milliseconds:03d}"
               )
 
+          # Iterating over generator performs transcription.
+
           for index, segment in enumerate(segments, start=1):
 
               text = segment.text.strip()
@@ -526,18 +520,17 @@ jobs:
 
               for word in segment.words or []:
 
-                  word_data = {
+                  words.append({
                       "text": word.word,
                       "start": word.start,
                       "end": word.end,
                       "probability": word.probability
-                  }
+                  })
 
-                  words.append(word_data)
                   word_count += 1
 
               segment_data = {
-                  "id": index,
+                  "id": len(transcript_segments) + 1,
                   "start": segment.start,
                   "end": segment.end,
                   "text": text,
@@ -558,9 +551,10 @@ jobs:
                   f"{text}\n"
               )
 
-              if index % 20 == 0:
+              if len(transcript_segments) % 20 == 0:
                   print(
-                      f"Processed {index} transcript segments..."
+                      f"Processed "
+                      f"{len(transcript_segments)} segments..."
                   )
 
           elapsed = time.time() - start_time
@@ -570,48 +564,30 @@ jobs:
                   "ERROR: Whisper returned no transcript segments."
               )
 
-          # =====================================
-          # SAVE TRANSCRIPTION FILES
-          # =====================================
-
-          language = getattr(info, "language", None)
-
-          language_probability = getattr(
-              info, "language_probability", None
-          )
-
-          duration = getattr(info, "duration", None)
+          # SAVE FILES
 
           transcript_txt = OUTPUT_DIR / "transcript.txt"
-
           transcript_srt = OUTPUT_DIR / "transcript.srt"
-
           transcript_json = OUTPUT_DIR / "transcript.json"
-
-          # Plain text with segment timestamps
 
           transcript_txt.write_text(
               "\n".join(transcript_text),
               encoding="utf-8"
           )
 
-          # SRT subtitle file
-
           transcript_srt.write_text(
               "\n".join(srt_entries),
               encoding="utf-8"
           )
-
-          # Structured JSON with word timestamps
 
           full_transcript = {
               "source_file": "Lauren Episode.mp4",
               "model": MODEL_SIZE,
               "device": "cpu",
               "compute_type": "int8",
-              "language": language,
-              "language_probability": language_probability,
-              "audio_duration_seconds": duration,
+              "language": info.language,
+              "language_probability": info.language_probability,
+              "audio_duration_seconds": info.duration,
               "transcription_seconds": round(elapsed, 2),
               "segment_count": len(transcript_segments),
               "word_count": word_count,
@@ -627,7 +603,7 @@ jobs:
               encoding="utf-8"
           )
 
-          # Include FFprobe report in the same artifact
+          # COPY VIDEO METADATA
 
           metadata_source = Path(
               "/tmp/cliporbit/video-metadata.json"
@@ -639,9 +615,7 @@ jobs:
                   encoding="utf-8"
               )
 
-          # =====================================
           # VALIDATE OUTPUTS
-          # =====================================
 
           for output_file in [
               transcript_txt,
@@ -650,28 +624,26 @@ jobs:
           ]:
               if not output_file.exists():
                   sys.exit(
-                      f"ERROR: Missing output {output_file.name}"
+                      f"ERROR: Missing {output_file.name}"
                   )
 
               if output_file.stat().st_size == 0:
                   sys.exit(
-                      f"ERROR: Empty output {output_file.name}"
+                      f"ERROR: Empty {output_file.name}"
                   )
 
-          # =====================================
           # FINAL REPORT
-          # =====================================
 
           print("\n=== TRANSCRIPTION SUMMARY ===")
-
-          print(f"Detected language: {language}")
+          print(f"Detected language: {info.language}")
 
           print(
-              f"Language probability: {language_probability}"
+              f"Language probability: "
+              f"{info.language_probability}"
           )
 
           print(
-              f"Audio duration: {duration} seconds"
+              f"Audio duration: {info.duration} seconds"
           )
 
           print(
@@ -679,9 +651,7 @@ jobs:
               f"{len(transcript_segments)}"
           )
 
-          print(
-              f"Words transcribed: {word_count}"
-          )
+          print(f"Words transcribed: {word_count}")
 
           print(
               f"Transcription processing time: "
@@ -691,7 +661,6 @@ jobs:
           print("\n=== TRANSCRIPT PREVIEW ===")
 
           for item in transcript_segments[:5]:
-
               print(
                   f"[{item['start']:.2f}s - "
                   f"{item['end']:.2f}s] "
@@ -700,7 +669,7 @@ jobs:
 
           print("\n=== OUTPUT FILES ===")
 
-          for output_file in OUTPUT_DIR.iterdir():
+          for output_file in sorted(OUTPUT_DIR.iterdir()):
               if output_file.is_file():
                   print(
                       f"{output_file.name} | "
@@ -711,7 +680,7 @@ jobs:
           PY
 
       # =========================================
-      # STEP 6: SAVE TRANSCRIPTION ARTIFACTS
+      # STEP 6: UPLOAD RESULTS
       # =========================================
 
       - name: Upload transcription results
