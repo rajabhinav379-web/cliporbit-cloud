@@ -787,3 +787,252 @@ jobs:
           path: /tmp/cliporbit/previews/
           if-no-files-found: error
           retention-days: 14
+        
+      # STEP 10: BURN SUBTITLES PERMANENTLY INTO THE MP4 FILES
+      - name: Install subtitle fonts and verify FFmpeg support
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking FFmpeg subtitle rendering support..."
+
+          if ! ffmpeg -hide_banner -filters 2>&1 | grep -q " subtitles "; then
+            echo "ERROR: FFmpeg subtitles filter is unavailable."
+            exit 1
+          fi
+
+          sudo apt-get update -y
+          sudo apt-get install -y fontconfig fonts-dejavu-core
+          fc-cache -f
+
+          echo "Subtitle renderer:"
+          ffmpeg -hide_banner -filters 2>&1 | grep " subtitles "
+          fc-match "DejaVu Sans"
+
+          echo "SUBTITLE RENDERER READY"
+
+      - name: Format subtitles and burn them into preview videos
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ROOT="/tmp/cliporbit"
+          SOURCE="$ROOT/previews"
+          OUTPUT="$ROOT/captioned-previews"
+
+          mkdir -p "$OUTPUT"
+
+          test -s "$SOURCE/FP-AUTO-002.mp4"
+          test -s "$SOURCE/FP-AUTO-002.srt"
+          test -s "$SOURCE/FP-AUTO-007.mp4"
+          test -s "$SOURCE/FP-AUTO-007.srt"
+
+          echo "=== CLIPORBIT PERMANENT SUBTITLE ENGINE ==="
+
+          python - <<'PY'
+          import re
+          import json
+          from pathlib import Path
+
+          SOURCE = Path("/tmp/cliporbit/previews")
+          OUTPUT = Path("/tmp/cliporbit/captioned-previews")
+          OUTPUT.mkdir(parents=True, exist_ok=True)
+
+          def parse_time(value):
+              match = re.fullmatch(
+                  r"(\d{2}):(\d{2}):(\d{2})[,.](\d{3})",
+                  value.strip()
+              )
+              if not match:
+                  raise ValueError(f"Invalid SRT timestamp: {value}")
+
+              h, m, s, ms = map(int, match.groups())
+              return h * 3600 + m * 60 + s + ms / 1000
+
+          def format_time(value):
+              ms = round(value * 1000)
+              h, ms = divmod(ms, 3600000)
+              m, ms = divmod(ms, 60000)
+              s, ms = divmod(ms, 1000)
+              return f"{h:02}:{m:02}:{s:02},{ms:03}"
+
+          def wrap_words(text, width=34):
+              words = re.sub(r"\s+", " ", text).strip().split()
+              lines = []
+              current = ""
+
+              for word in words:
+                  if not current:
+                      current = word
+                  elif len(current) + len(word) + 1 <= width:
+                      current += " " + word
+                  else:
+                      lines.append(current)
+                      current = word
+
+              if current:
+                  lines.append(current)
+
+              return [
+                  "\n".join(lines[i:i + 2])
+                  for i in range(0, len(lines), 2)
+              ]
+
+          def process_srt(clip_id):
+              source = SOURCE / f"{clip_id}.srt"
+              destination = OUTPUT / f"{clip_id}.srt"
+
+              raw = source.read_text(encoding="utf-8-sig")
+              blocks = re.split(r"\r?\n\s*\r?\n", raw.strip())
+
+              output_blocks = []
+
+              for block in blocks:
+                  lines = [
+                      line.strip()
+                      for line in block.splitlines()
+                      if line.strip()
+                  ]
+
+                  index = next(
+                      (i for i, line in enumerate(lines)
+                       if "-->" in line),
+                      None
+                  )
+
+                  if index is None:
+                      continue
+
+                  left, right = lines[index].split("-->", 1)
+                  start = parse_time(left)
+                  end = parse_time(right.strip().split()[0])
+
+                  if end <= start:
+                      continue
+
+                  text = " ".join(lines[index + 1:]).strip()
+                  if not text:
+                      continue
+
+                  chunks = wrap_words(text)
+
+                  weights = [
+                      max(1, len(chunk.replace("\n", " ")))
+                      for chunk in chunks
+                  ]
+
+                  total_weight = sum(weights)
+                  elapsed = 0.0
+
+                  for chunk, weight in zip(chunks, weights):
+                      chunk_start = start + (
+                          (end - start) * elapsed / total_weight
+                      )
+                      elapsed += weight
+
+                      chunk_end = start + (
+                          (end - start) * elapsed / total_weight
+                      )
+
+                      if chunk_end <= chunk_start:
+                          continue
+
+                      output_blocks.append(
+                          f"{len(output_blocks) + 1}\n"
+                          f"{format_time(chunk_start)} --> "
+                          f"{format_time(chunk_end)}\n"
+                          f"{chunk}"
+                      )
+
+              if not output_blocks:
+                  raise SystemExit(
+                      f"ERROR: No usable subtitles found for {clip_id}"
+                  )
+
+              destination.write_text(
+                  "\n\n".join(output_blocks) + "\n",
+                  encoding="utf-8"
+              )
+
+              print(
+                  f"{clip_id}: {len(output_blocks)} formatted captions"
+              )
+
+          for clip in ("FP-AUTO-002", "FP-AUTO-007"):
+              process_srt(clip)
+
+          manifest_path = SOURCE / "preview-manifest.json"
+
+          manifest = json.loads(
+              manifest_path.read_text(encoding="utf-8")
+          )
+
+          manifest["caption_rendering"] = "permanently_burned_into_video"
+          manifest["subtitle_style"] = {
+              "font": "DejaVu Sans Bold",
+              "font_size": 48,
+              "color": "white",
+              "outline": "black",
+              "maximum_lines": 2,
+              "position": "lower_safe_area"
+          }
+
+          (OUTPUT / "preview-manifest.json").write_text(
+              json.dumps(manifest, indent=2),
+              encoding="utf-8"
+          )
+          PY
+
+          for ID in FP-AUTO-002 FP-AUTO-007; do
+
+            INPUT="$SOURCE/$ID.mp4"
+            SUBTITLE="$OUTPUT/$ID.srt"
+            TEMP="$OUTPUT/$ID-captioned.tmp.mp4"
+            FINAL="$OUTPUT/$ID.mp4"
+
+            echo "Burning subtitles into $ID..."
+
+            FILTER="subtitles=filename='$SUBTITLE':force_style='FontName=DejaVu Sans,FontSize=48,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=300'"
+
+            ffmpeg -nostdin -hide_banner -loglevel error -y \
+              -i "$INPUT" \
+              -vf "$FILTER" \
+              -map 0:v:0 \
+              -map '0:a?' \
+              -map_metadata 0 \
+              -c:v libx264 \
+              -preset ultrafast \
+              -crf 23 \
+              -pix_fmt yuv420p \
+              -c:a copy \
+              -movflags +faststart \
+              "$TEMP"
+
+            test -s "$TEMP"
+            mv "$TEMP" "$FINAL"
+
+            INFO="$(ffprobe -v error \
+              -select_streams v:0 \
+              -show_entries stream=width,height \
+              -of default=noprint_wrappers=1 \
+              "$FINAL")"
+
+            echo "$INFO"
+
+            [[ "$INFO" == *"width=1080"* ]]
+            [[ "$INFO" == *"height=1920"* ]]
+
+            echo "$ID: PERMANENT SUBTITLES PASSED"
+
+          done
+
+          echo "=== PERMANENT SUBTITLE GENERATION PASSED ==="
+
+      # STEP 11: UPLOAD CAPTIONED PREVIEWS
+      - name: Upload permanently captioned video previews
+        uses: actions/upload-artifact@v7
+        with:
+          name: lauren-episode-captioned-previews-${{ github.run_number }}
+          path: /tmp/cliporbit/captioned-previews/
+          if-no-files-found: error
+          retention-days: 14
