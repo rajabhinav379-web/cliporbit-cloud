@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Deterministic, review-first business-moment detector for ClipOrbit.
+"""Review-first business-moment detector for ClipOrbit.
 
-This first version ranks transcript windows using explainable lexical,
-structural, confidence, and duration signals. It does not use an LLM and
-must not be treated as final editorial approval.
+Ranks 30-60 second transcript windows using transparent, weighted business
+signals. It is a screening aid, not semantic AI or editorial approval.
 """
-
 from __future__ import annotations
 
 import argparse
@@ -20,36 +18,75 @@ from typing import Any
 WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
 
-TOPIC_GROUPS: dict[str, set[str]] = {
+# Terms are weighted by specificity. Generic words such as "people", "model",
+# "team", and "build" are deliberately low-weight to reduce false positives.
+TOPIC_TERMS: dict[str, dict[str, float]] = {
     "AI and automation": {
-        "ai", "artificial", "intelligence", "automation", "automate",
-        "automated", "workflow", "workflows", "software", "technology",
-        "tool", "tools", "model", "models", "machine", "learning",
-    },
-    "Customer experience": {
-        "customer", "customers", "client", "clients", "experience",
-        "service", "services", "trust", "people", "patient", "patients",
-        "consumer", "consumers", "support", "satisfaction",
-    },
-    "Brand and marketing": {
-        "brand", "branding", "marketing", "story", "stories", "testimonial",
-        "testimonials", "audience", "content", "advertising", "reputation",
-    },
-    "Product and operations": {
-        "product", "products", "team", "teams", "operations", "operational",
-        "process", "processes", "build", "building", "ownership", "adoption",
-        "employees", "employee", "staff", "design", "launch", "deliver",
+        "ai": 4.0, "artificial intelligence": 5.0, "automation": 4.5,
+        "automate": 3.5, "automated": 3.5, "workflow": 2.5,
+        "workflows": 2.5, "software": 2.0, "machine learning": 4.5,
+        "technology": 1.4, "tool": 0.8, "tools": 1.3,
+        "productivity": 3.0, "app store": 2.0,
     },
     "Business model and economics": {
-        "business", "businesses", "model", "models", "cost", "costs", "price",
-        "pricing", "revenue", "profit", "profits", "margin", "margins",
-        "economics", "market", "markets", "demand", "growth", "customer",
+        "unit economics": 5.0, "business model": 4.5,
+        "revenue": 4.0, "profit": 4.0, "profits": 4.0,
+        "margin": 4.0, "margins": 4.0, "pricing": 3.5,
+        "price": 2.0, "cost": 1.5, "costs": 1.5,
+        "affordability": 3.5, "demand": 2.5,
+        "customer acquisition": 4.0, "go to market": 4.0,
+        "market": 1.5, "growth": 1.5, "business": 1.0,
+    },
+    "Brand and marketing": {
+        "branding": 4.0, "brand": 2.5, "marketing": 2.8,
+        "testimonial": 3.5, "testimonials": 3.5,
+        "audience": 2.0, "advertising": 3.5,
+        "reputation": 3.5, "storytelling": 3.5,
+        "content": 1.2, "story": 1.0, "stories": 1.0,
+    },
+    "Customer experience": {
+        "customer experience": 4.5, "customer": 2.0,
+        "customers": 2.0, "client": 1.8, "clients": 1.8,
+        "satisfaction": 3.5, "service": 1.5,
+        "services": 1.5, "support": 1.5,
+        "consumer": 1.8, "consumers": 1.8,
+        "trust": 1.6, "experience": 1.0,
+    },
+    "Product and operations": {
+        "operations": 2.8, "operational": 2.8,
+        "scheduling": 3.8, "roadmap": 3.2,
+        "product": 2.0, "products": 2.0,
+        "process": 1.5, "processes": 1.5,
+        "employee": 1.8, "employees": 1.8,
+        "staff": 1.5, "design": 1.2,
+        "launch": 1.5, "deliver": 1.2,
+        "ownership": 1.8, "team": 0.5,
+        "teams": 0.5, "tool": 1.0, "tools": 1.2,
+        "app store": 2.5,
     },
     "Leadership and culture": {
-        "founder", "founders", "leadership", "leader", "leaders", "culture",
-        "decision", "decisions", "values", "mission", "hire", "hiring",
-        "management", "manager", "managers", "ownership",
+        "founder": 3.8, "founders": 3.8,
+        "leadership": 3.8, "leader": 2.0,
+        "leaders": 2.0, "culture": 2.5,
+        "decision": 1.5, "decisions": 1.5,
+        "values": 1.5, "mission": 1.8,
+        "hiring": 2.5, "management": 1.8,
+        "manager": 1.5, "managers": 1.5,
     },
+}
+
+# High-specificity evidence is required: broad words like "people" or "model"
+# cannot by themselves make a window eligible.
+STRONG_EVIDENCE = {
+    "ai", "artificial intelligence", "automation", "automate", "automated",
+    "workflow", "workflows", "software", "machine learning", "productivity",
+    "unit economics", "business model", "revenue", "profit", "profits",
+    "margin", "margins", "pricing", "affordability", "demand",
+    "customer acquisition", "go to market", "branding", "marketing",
+    "testimonial", "testimonials", "advertising", "reputation",
+    "storytelling", "customer experience", "satisfaction", "operations",
+    "operational", "scheduling", "roadmap", "employee", "employees",
+    "founder", "founders", "leadership", "culture", "hiring", "app store",
 }
 
 LESSON_CUES = [
@@ -59,6 +96,7 @@ LESSON_CUES = [
     "what we found", "we found", "we realized", "i think it is important",
     "the way to", "how do we", "how we", "because", "which means",
     "that means", "so that", "in order to", "the goal", "success should",
+    "we have built", "we built", "we created", "we changed",
 ]
 
 EXAMPLE_CUES = [
@@ -73,9 +111,8 @@ HOOK_TEMPLATES = {
     "Brand and marketing": "A practical lesson about building a credible brand",
     "Product and operations": "A lesson about improving products, teams, or operations",
     "Business model and economics": "A lesson about business models and commercial trade-offs",
-    "Leadership and culture": "A lesson about leadership, ownership, and company culture",
+    "Leadership and culture": "A lesson about leadership and company culture",
 }
-
 BAD_STARTS = {"and", "but", "because", "which", "that", "so", "or", "although"}
 
 
@@ -108,8 +145,7 @@ def load_segments(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             continue
         text = str(raw.get("text", "")).strip()
         try:
-            start = float(raw.get("start"))
-            end = float(raw.get("end"))
+            start, end = float(raw.get("start")), float(raw.get("end"))
         except (TypeError, ValueError):
             continue
         if not text or start < 0 or end <= start:
@@ -122,32 +158,24 @@ def load_segments(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
                 continue
             wtext = str(item.get("text", "")).strip()
             try:
-                wstart = float(item.get("start"))
-                wend = float(item.get("end"))
+                wstart, wend = float(item.get("start")), float(item.get("end"))
             except (TypeError, ValueError):
                 continue
             if not wtext or wstart < 0 or wend <= wstart:
                 continue
             record: dict[str, Any] = {"text": wtext, "start": wstart, "end": wend}
-            prob = item.get("probability")
             try:
-                if prob is not None:
-                    record["probability"] = max(0.0, min(1.0, float(prob)))
+                if item.get("probability") is not None:
+                    record["probability"] = max(0.0, min(1.0, float(item["probability"])))
             except (TypeError, ValueError):
                 pass
             valid_words.append(record)
 
         if valid_words:
-            # Prefer exact first/last word boundaries for tighter clip in/out points.
-            start = valid_words[0]["start"]
-            end = valid_words[-1]["end"]
-
+            start, end = valid_words[0]["start"], valid_words[-1]["end"]
         normalized.append({
-            "source_index": index,
-            "start": start,
-            "end": end,
-            "text": text,
-            "words": valid_words,
+            "source_index": index, "start": start, "end": end,
+            "text": text, "words": valid_words,
         })
 
     normalized.sort(key=lambda item: (item["start"], item["end"]))
@@ -156,85 +184,106 @@ def load_segments(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return data, normalized
 
 
-def score_window(
-    window: list[dict[str, Any]],
-    min_duration: float,
-    max_duration: float,
-) -> dict[str, Any]:
-    start = window[0]["start"]
-    end = window[-1]["end"]
+def phrase_hits(lower_text: str, token_set: set[str]) -> dict[str, float]:
+    topic_scores: dict[str, float] = {}
+    for topic, terms in TOPIC_TERMS.items():
+        score = 0.0
+        for term, weight in terms.items():
+            if " " in term:
+                if term in lower_text:
+                    score += weight
+            elif term in token_set:
+                score += weight
+        if score:
+            topic_scores[topic] = score
+    return topic_scores
+
+
+def score_window(window: list[dict[str, Any]], min_duration: float, max_duration: float) -> dict[str, Any] | None:
+    start, end = window[0]["start"], window[-1]["end"]
     duration = end - start
     text = " ".join(item["text"] for item in window).strip()
+    lower = text.lower()
     tokens = words(text)
     token_set = set(tokens)
     token_count = len(tokens)
 
-    topic_matches: dict[str, int] = {}
-    for topic, terms in TOPIC_GROUPS.items():
-        count = len(token_set & terms)
-        if count:
-            topic_matches[topic] = count
+    topic_raw = phrase_hits(lower, token_set)
+    if not topic_raw:
+        return None
 
-    # Saturating relevance score: broad business vocabulary helps, but repetition
-    # of one keyword cannot dominate the whole score.
-    topic_raw = sum(min(count, 5) for count in topic_matches.values())
-    topic_score = min(25.0, topic_raw * 1.7)
+    # Count distinct high-signal terms, not just broad topic vocabulary.
+    strong_hits = []
+    for term in STRONG_EVIDENCE:
+        if " " in term and term in lower:
+            strong_hits.append(term)
+        elif " " not in term and term in token_set:
+            strong_hits.append(term)
 
-    lower = text.lower()
     lesson_hits = [cue for cue in LESSON_CUES if cue in lower]
-    lesson_score = min(20.0, len(lesson_hits) * 4.0)
-
     example_hits = [cue for cue in EXAMPLE_CUES if cue in lower]
     number_count = len(NUMBER_RE.findall(text))
-    example_score = min(10.0, len(example_hits) * 2.5 + min(number_count, 3) * 1.5)
+
+    # Eligibility gate avoids returning windows based only on generic references
+    # to people, choices, a "model", or a team.
+    if len(strong_hits) < 2 and not (len(strong_hits) >= 1 and lesson_hits):
+        return None
+
+    # Cap each topic contribution and normalize to avoid one broad topic
+    # dominating purely through repeated vocabulary.
+    topic_score = min(28.0, sum(min(value, 8.0) for value in topic_raw.values()) * 1.35)
+    lesson_score = min(22.0, len(lesson_hits) * 4.0)
+    example_score = min(12.0, len(example_hits) * 2.5 + min(number_count, 3) * 1.5)
 
     confidences = [
-        item["probability"]
-        for segment in window
-        for item in segment["words"]
+        item["probability"] for segment in window for item in segment["words"]
         if "probability" in item
     ]
     avg_confidence = statistics.mean(confidences) if confidences else None
     confidence_score = 7.5 if avg_confidence is None else max(0.0, min(10.0, avg_confidence * 10.0))
 
-    first_text = window[0]["text"].strip()
-    last_text = window[-1]["text"].strip()
+    first_text, last_text = window[0]["text"].strip(), window[-1]["text"].strip()
     first_token = (words(first_text) or [""])[0]
-    # Transcript segments often split mid-sentence; a capitalized opening is a
-    # useful but imperfect proxy, so do not over-weight it.
     starts_sentence_like = bool(first_text and first_text[0].isupper())
     ends_sentence = bool(re.search(r"[.!?][\"')\]]*\s*$", last_text))
-    structure_score = (5.0 if starts_sentence_like else 2.0) + (7.0 if ends_sentence else 2.0)
+    structure_score = (4.0 if starts_sentence_like else 2.0) + (6.0 if ends_sentence else 2.0)
     if first_token in BAD_STARTS:
         structure_score -= 3.0
-    structure_score = max(0.0, min(15.0, structure_score))
+    structure_score = max(0.0, min(10.0, structure_score))
 
     if 65 <= token_count <= 135:
-        length_score = 10.0
+        length_score = 8.0
     elif 50 <= token_count < 65 or 135 < token_count <= 155:
-        length_score = 7.0
+        length_score = 6.0
     else:
         length_score = 3.0
 
     target = 45.0
     duration_score = max(0.0, 10.0 - abs(duration - target) * (10.0 / max(target - min_duration, max_duration - target)))
-    total = round(min(100.0, topic_score + lesson_score + example_score + confidence_score + structure_score + length_score + duration_score), 2)
 
-    tags = sorted(topic_matches, key=lambda key: (-topic_matches[key], key))
-    primary_topic = tags[0] if tags else "General business discussion"
-    hook = HOOK_TEMPLATES.get(primary_topic, "A concise business insight from the conversation")
+    # Mild penalty for strongly personal/medical-choice discussion unless the
+    # window also contains a concrete commercial or operational business signal.
+    personal_terms = {"body", "donate", "donation", "donor", "donors", "eggs", "egg", "fertility", "pregnancy"}
+    personal_hits = len(token_set & personal_terms)
+    commercial_terms = {"unit", "economics", "business", "pricing", "price", "cost", "costs", "revenue", "profit", "market", "customer", "customers", "operations", "operational", "scheduling", "brand", "marketing", "automation", "workflow", "software", "product", "products"}
+    commercial_hits = len(token_set & commercial_terms)
+    context_penalty = 0.0
+    if personal_hits >= 4 and commercial_hits < 3:
+        context_penalty = min(12.0, 2.0 * (personal_hits - 3))
 
-    reasons = []
-    if topic_score >= 10:
-        reasons.append("contains relevant business vocabulary")
+    total = round(min(100.0, max(0.0, topic_score + lesson_score + example_score + confidence_score + structure_score + length_score + duration_score - context_penalty)), 2)
+    sorted_topics = sorted(topic_raw.items(), key=lambda kv: (-kv[1], kv[0]))
+    primary_topic = sorted_topics[0][0] if sorted_topics else "General business discussion"
+
+    reasons = ["contains specific business or operational evidence"]
     if lesson_hits:
-        reasons.append("includes an explanatory or lesson-style phrase")
+        reasons.append("includes explanatory or lesson-style language")
     if example_hits or number_count:
-        reasons.append("includes a concrete example or measurable detail")
+        reasons.append("includes an example or measurable detail")
     if ends_sentence:
         reasons.append("ends at a sentence-like boundary")
-    if not reasons:
-        reasons.append("ranked by duration and transcript structure; needs close human review")
+    if context_penalty:
+        reasons.append("contains personal/medical context; verify business relevance carefully")
 
     return {
         "start_seconds": round(start, 3),
@@ -251,12 +300,14 @@ def score_window(
             "sentence_structure": round(structure_score, 2),
             "word_count_fit": round(length_score, 2),
             "duration_fit": round(duration_score, 2),
+            "personal_context_penalty": round(context_penalty, 2),
         },
+        "strong_business_evidence": sorted(strong_hits),
         "average_word_probability": round(avg_confidence, 4) if avg_confidence is not None else None,
         "word_count": token_count,
-        "topic_tags": tags,
+        "topic_tags": [topic for topic, _ in sorted_topics],
         "primary_topic": primary_topic,
-        "hook_idea": hook,
+        "hook_idea": HOOK_TEMPLATES.get(primary_topic, "A practical business insight from the conversation"),
         "editorial_reasons": reasons,
         "transcript_excerpt": text,
         "requires_human_review": True,
@@ -269,38 +320,27 @@ def overlap_ratio(a: dict[str, Any], b: dict[str, Any]) -> float:
     return intersection / shorter if shorter > 0 else 0.0
 
 
-def detect_candidates(
-    segments: list[dict[str, Any]],
-    min_duration: float,
-    max_duration: float,
-    max_candidates: int,
-) -> list[dict[str, Any]]:
+def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_duration: float, max_candidates: int) -> list[dict[str, Any]]:
     scored: list[dict[str, Any]] = []
-    n = len(segments)
-
-    for i in range(n):
+    for i in range(len(segments)):
         window: list[dict[str, Any]] = []
-        for j in range(i, n):
+        for j in range(i, len(segments)):
             window.append(segments[j])
             duration = window[-1]["end"] - window[0]["start"]
             if duration > max_duration:
                 break
-            if duration < min_duration:
-                continue
-            if len(window) < 3:
+            if duration < min_duration or len(window) < 3:
                 continue
             candidate = score_window(window, min_duration, max_duration)
-            if candidate["word_count"] < 45:
+            if candidate is None or candidate["word_count"] < 45:
                 continue
             scored.append(candidate)
 
     scored.sort(key=lambda item: (-item["score"], abs(item["duration_seconds"] - 45.0), item["start_seconds"]))
-
-    # Non-maximum suppression prevents the report being filled with nearly
-    # identical adjacent windows around the same sentence or example.
     selected: list[dict[str, Any]] = []
     for candidate in scored:
-        if any(overlap_ratio(candidate, previous) >= 0.55 for previous in selected):
+        # Stronger deduplication than v1: don't return several versions of one idea.
+        if any(overlap_ratio(candidate, previous) >= 0.40 for previous in selected):
             continue
         selected.append(candidate)
         if len(selected) >= max_candidates:
@@ -309,7 +349,6 @@ def detect_candidates(
     for rank, candidate in enumerate(selected, start=1):
         candidate["candidate_id"] = f"FP-AUTO-{rank:03d}"
         candidate["rank"] = rank
-
     return selected
 
 
@@ -327,59 +366,43 @@ def main() -> int:
     if args.max_candidates < 1:
         parser.error("max-candidates must be at least 1.")
 
-    transcript_path = Path(args.transcript)
-    output_dir = Path(args.output_dir)
+    transcript_path, output_dir = Path(args.transcript), Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-
     try:
         metadata, segments = load_segments(transcript_path)
-        candidates = detect_candidates(
-            segments,
-            args.min_duration,
-            args.max_duration,
-            args.max_candidates,
-        )
+        candidates = detect_candidates(segments, args.min_duration, args.max_duration, args.max_candidates)
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
     if not candidates:
-        print("ERROR: No candidate windows met the configured criteria.", file=sys.stderr)
+        print("ERROR: No candidate windows met the configured business-evidence criteria.", file=sys.stderr)
         return 2
 
-    duration = metadata.get("audio_duration_seconds") or metadata.get("duration")
     report = {
         "campaign_id": "first-press",
         "source_file": metadata.get("source_file", transcript_path.name),
         "transcript_model": metadata.get("model", "unknown"),
         "language": metadata.get("language", "unknown"),
-        "episode_duration_seconds": duration,
-        "detection_method": "deterministic transcript heuristics; no external LLM",
-        "duration_constraints_seconds": {
-            "minimum": args.min_duration,
-            "maximum": args.max_duration,
-        },
+        "episode_duration_seconds": metadata.get("audio_duration_seconds") or metadata.get("duration"),
+        "detection_method": "weighted deterministic transcript heuristics; no external LLM",
+        "duration_constraints_seconds": {"minimum": args.min_duration, "maximum": args.max_duration},
         "candidate_count": len(candidates),
         "important_limitations": [
             "Scores are heuristic ranking signals, not probabilities or guarantees of clip quality.",
             "The detector cannot inspect video framing, speaker identity, expressions, shot changes, or audio emphasis.",
             "Transcript word probabilities are not guaranteed word-accuracy scores.",
-            "Every candidate must be checked against the official source footage and campaign brief before editing or submission.",
+            "Business relevance must be checked against the full source footage and campaign brief.",
+            "Every candidate requires human review before editing or submission.",
             "This program does not download, edit, publish, comment on, or submit videos.",
         ],
         "candidates": candidates,
     }
 
-    json_path = output_dir / "detected-moments.json"
-    csv_path = output_dir / "detected-moments.csv"
+    json_path, csv_path = output_dir / "detected-moments.json", output_dir / "detected-moments.csv"
     json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-
+    fields = ["rank", "candidate_id", "score", "start_seconds", "end_seconds", "duration_seconds", "primary_topic", "word_count", "hook_idea", "transcript_excerpt"]
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
-        fields = [
-            "rank", "candidate_id", "score", "start_seconds", "end_seconds",
-            "duration_seconds", "primary_topic", "word_count", "hook_idea",
-            "transcript_excerpt",
-        ]
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
         for item in candidates:
@@ -389,16 +412,11 @@ def main() -> int:
     print(f"Transcript segments analyzed: {len(segments)}")
     print(f"Candidate windows selected: {len(candidates)}")
     print(f"Duration range: {args.min_duration:.0f}-{args.max_duration:.0f} seconds")
-    print("Method: deterministic, explainable heuristics")
+    print("Method: weighted, explainable heuristics")
     print("\n=== TOP CANDIDATES ===")
     for item in candidates:
-        print(
-            f"#{item['rank']} | {item['candidate_id']} | "
-            f"score={item['score']:.2f} | "
-            f"{item['start_timecode']}–{item['end_timecode']} | "
-            f"{item['primary_topic']}"
-        )
-        print(f"   {item['hook_idea']}")
+        print(f"#{item['rank']} | {item['candidate_id']} | score={item['score']:.2f} | {item['start_timecode']}–{item['end_timecode']} | {item['primary_topic']}")
+        print(f"   Evidence: {', '.join(item['strong_business_evidence'][:8])}")
     print("\n=== OUTPUT FILES ===")
     print(f"{json_path} ({json_path.stat().st_size:,} bytes)")
     print(f"{csv_path} ({csv_path.stat().st_size:,} bytes)")
