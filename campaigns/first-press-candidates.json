@@ -1,0 +1,119 @@
+{
+  "source_file": "Lauren Episode.mp4",
+  "transcript_model": "small",
+  "episode_duration_seconds": 2213.117125,
+  "word_count": 6491,
+  "candidate_method": "Editorial shortlist derived from transcript content and timestamps; not an automated video-quality score.",
+  "important_limitations": [
+    "Transcript JSON does not include speaker diarization, video framing, facial expressions, or shot boundaries.",
+    "Timestamps are transcript word/segment boundaries and must be checked against the original video before cutting.",
+    "Whisper word probabilities are not guaranteed word-accuracy scores; listen to low-confidence phrases before final subtitles.",
+    "The campaign requires footage only from the official First Press Dropbox folder and forbids commenting on videos."
+  ],
+  "candidates": [
+    {
+      "rank": 1,
+      "title": "Frontline teams can build the tools they need",
+      "start_seconds": 481.64,
+      "end_seconds": 549.62,
+      "duration_seconds": 67.98,
+      "start_timecode": "00:08:01.64",
+      "end_timecode": "00:09:09.62",
+      "business_lesson": "People closest to a workflow often understand its pain points best; giving them tools to build a solution can improve ownership and adoption.",
+      "transcript_excerpt": "It was the coolest thing in that we had people who have only ever worked in fertility clinics who now work at co-fertility, like building their own solutions to their own biggest problem... our clinical operations team build a actual scheduling tool that solved their problem... they feel so much more ownership over the tool... because they built it themselves.",
+      "neutral_hook_idea": "Let the people closest to the problem help build the solution",
+      "editorial_notes": "Strong startup/operations lesson. Includes a concrete scheduling-workflow example. Slightly over 60 seconds; trim only after listening to the source."
+    },
+    {
+      "rank": 2,
+      "title": "Use AI to accelerate work while keeping human service human",
+      "start_seconds": 608.5,
+      "end_seconds": 665.8,
+      "duration_seconds": 57.3,
+      "start_timecode": "00:10:08.50",
+      "end_timecode": "00:11:05.80",
+      "business_lesson": "Use AI for support and repeatable work while people remain responsible for sensitive, thoughtful customer interactions; the guest gives a concrete example of updating copy across 100 blog posts.",
+      "transcript_excerpt": "Humans should be doing the things that only humans can do... showing up being sensitive, creative, thoughtful... having it sort of powered by or supported by AI where it can... implement copy changes across... a hundred different blog posts... now one person can do it in a half an hour.",
+      "neutral_hook_idea": "A practical way to divide work between people and AI",
+      "editorial_notes": "Very clear business/AI lesson with a specific productivity example. Transcript contains conversational filler; edit for a clean start and finish without changing meaning."
+    },
+    {
+      "rank": 3,
+      "title": "Design the customer experience around how people feel",
+      "start_seconds": 359.18,
+      "end_seconds": 427.0,
+      "duration_seconds": 67.82,
+      "start_timecode": "00:05:59.18",
+      "end_timecode": "00:07:07.00",
+      "business_lesson": "In a sensitive service category, brand experience is shaped by every interaction; the company deliberately uses an empathetic customer lens when designing technology and relationships.",
+      "transcript_excerpt": "How do we show up as a soft landing spot... a hug of a brand... this space can feel really transactional... my team thinks about that as we build our tech... if I had a little sister how would this show for her... we can never take that lens out of it or we lose the plot.",
+      "neutral_hook_idea": "Your brand is felt in every customer interaction",
+      "editorial_notes": "Strong brand/customer-experience lesson. About 68 seconds; review exact in/out points for a concise self-contained cut."
+    },
+    {
+      "rank": 4,
+      "title": "Find the customer problem hidden behind the price",
+      "start_seconds": 69.2,
+      "end_seconds": 123.8,
+      "duration_seconds": 54.6,
+      "start_timecode": "00:01:09.20",
+      "end_timecode": "00:02:03.80",
+      "business_lesson": "The guest describes high demand, a cost barrier, and a business model designed to make the service more accessible.",
+      "transcript_excerpt": "We see the demand... but cost still remains the number one barrier... The cost... anywhere between $15,000 and $20,000 in the US today... And that's where cofertility comes in. So our model is what we call egg sharing...",
+      "neutral_hook_idea": "A business model built around a customer affordability gap",
+      "editorial_notes": "Strong problem-to-solution structure. Keep medical/price claims attributed to the speaker and confirm wording against audio before subtitles."
+    },
+    {
+      "rank": 5,
+      "title": "Measure success by what customers value",
+      "start_seconds": 188.0,
+      "end_seconds": 226.2,
+      "duration_seconds": 38.2,
+      "start_timecode": "00:03:08.00",
+      "end_timecode": "00:03:46.20",
+      "business_lesson": "A product's success measure should reflect the value customers actually seek, not only the outcome outsiders assume matters.",
+      "transcript_excerpt": "A lot of the women who go through the process don't just value whether or not they will use the eggs someday, but they value the peace of mind... I think the measurement of success should be in the eyes of the person who undergoes it.",
+      "neutral_hook_idea": "Measure success from the customer's point of view",
+      "editorial_notes": "One of the cleanest, most generalizable lessons in the episode. Verify one or two low-confidence words in the audio before final captions."
+    },
+    {
+      "rank": 6,
+      "title": "Build a strong business without abandoning customer values",
+      "start_seconds": 1007.78,
+      "end_seconds": 1068.14,
+      "duration_seconds": 60.36,
+      "start_timecode": "00:16:47.78",
+      "end_timecode": "00:17:48.14",
+      "business_lesson": "The guest contrasts better economics from an unrestricted model with a policy limit, then argues a business can maintain strong unit economics while acting in customers' interests.",
+      "transcript_excerpt": "There's no limit on the number of families a single donor can donate to... their economics are far better when there's no limit... We've decided that we will limit... to three families... you could still have a really strong business with great unit economics... and still do right by people.",
+      "neutral_hook_idea": "Strong unit economics and customer ethics can coexist",
+      "editorial_notes": "Distinct business-ethics and operating-model lesson. Sensitive subject matter; avoid sensational framing and verify the exact donor-limit wording."
+    },
+    {
+      "rank": 7,
+      "title": "Customer stories can create powerful brand proof",
+      "start_seconds": 1298.69,
+      "end_seconds": 1354.28,
+      "duration_seconds": 55.59,
+      "start_timecode": "00:21:38.69",
+      "end_timecode": "00:22:34.28",
+      "business_lesson": "As a business builds a track record, real customer outcomes and unsolicited testimonials can become meaningful stories to communicate.",
+      "transcript_excerpt": "We took about a year to figure out the model before we came to market... about to have our 100th... 5000 eggs frozen... one of our recipient parents... had posted... a testimonial that no one asked him to post on LinkedIn... how do we get this story out there more.",
+      "neutral_hook_idea": "Why real customer outcomes become stronger brand stories",
+      "editorial_notes": "Interesting founder-led marketing moment. Check for the host's interjection and cut at the complete 'get this story out there more' thought."
+    },
+    {
+      "rank": 8,
+      "title": "Founder visibility can build trust",
+      "start_seconds": 1987.86,
+      "end_seconds": 2045.08,
+      "duration_seconds": 57.22,
+      "start_timecode": "00:33:07.86",
+      "end_timecode": "00:34:05.08",
+      "business_lesson": "In a trust-sensitive category, showing the real people accountable for a business can make customers more comfortable with the service.",
+      "transcript_excerpt": "I think it's important to feel like you know there are real people running a business that you are interacting with or that you're trusting with some part of your care... I want to keep showing that we are real people that you can trust.",
+      "neutral_hook_idea": "Make the people behind the business visible",
+      "editorial_notes": "Clear founder-brand and trust lesson. Consider trimming the opening slightly after reviewing the actual shot and speaker change."
+    }
+  ]
+}
