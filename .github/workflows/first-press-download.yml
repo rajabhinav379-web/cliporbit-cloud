@@ -607,3 +607,183 @@ jobs:
           path: /tmp/cliporbit/transcript/
           if-no-files-found: error
           retention-days: 30
+         
+      # STEP 8: CREATE REVIEW-ONLY VERTICAL PREVIEWS
+      - name: Create two review-only video previews
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VIDEO="/tmp/cliporbit/Lauren Episode.mp4"
+          SRT="/tmp/cliporbit/transcript/transcript.srt"
+          OUT="/tmp/cliporbit/previews"
+
+          mkdir -p "$OUT"
+
+          test -s "$VIDEO" || { echo "ERROR: Source video missing."; exit 1; }
+          test -s "$SRT" || { echo "ERROR: Whisper SRT missing."; exit 1; }
+          command -v ffmpeg >/dev/null || { echo "ERROR: FFmpeg is not installed."; exit 1; }
+          command -v ffprobe >/dev/null || { echo "ERROR: FFprobe is not installed."; exit 1; }
+
+          python - <<'PY'
+          import re
+          import json
+          from pathlib import Path
+
+          SRT = Path("/tmp/cliporbit/transcript/transcript.srt")
+          OUT = Path("/tmp/cliporbit/previews")
+          OUT.mkdir(parents=True, exist_ok=True)
+
+          def to_seconds(value):
+              value = value.strip().replace(",", ".")
+              match = re.fullmatch(r"(\d{2}):(\d{2}):(\d{2})\.(\d{3})", value)
+              if not match:
+                  raise ValueError(f"Invalid SRT timestamp: {value}")
+              hours, minutes, seconds, millis = map(int, match.groups())
+              return hours * 3600 + minutes * 60 + seconds + millis / 1000
+
+          def to_srt_time(value):
+              millis = max(0, round(value * 1000))
+              hours, remainder = divmod(millis, 3_600_000)
+              minutes, remainder = divmod(remainder, 60_000)
+              seconds, millis = divmod(remainder, 1000)
+              return f"{hours:02}:{minutes:02}:{seconds:02},{millis:03}"
+
+          def make_srt(start, end, destination):
+              raw = SRT.read_text(encoding="utf-8-sig")
+              blocks = re.split(r"\r?\n\s*\r?\n", raw.strip())
+              result = []
+
+              for block in blocks:
+                  lines = [line.rstrip("\r") for line in block.splitlines() if line.strip()]
+                  timing_index = next(
+                      (i for i, line in enumerate(lines) if "-->" in line),
+                      None
+                  )
+                  if timing_index is None:
+                      continue
+
+                  left, right = lines[timing_index].split("-->", 1)
+                  cue_start = to_seconds(left)
+                  cue_end = to_seconds(right.strip().split()[0])
+                  clipped_start = max(start, cue_start)
+                  clipped_end = min(end, cue_end)
+
+                  if clipped_end <= clipped_start:
+                      continue
+
+                  text_lines = lines[timing_index + 1:]
+                  if not text_lines:
+                      continue
+
+                  result.append(
+                      f"{len(result) + 1}\n"
+                      f"{to_srt_time(clipped_start - start)} --> "
+                      f"{to_srt_time(clipped_end - start)}\n"
+                      f"{chr(10).join(text_lines)}"
+                  )
+
+              if not result:
+                  raise SystemExit(
+                      f"No subtitle cues found for {start:.2f}-{end:.2f} seconds."
+                  )
+
+              destination.write_text(
+                  "\n\n".join(result) + "\n",
+                  encoding="utf-8"
+              )
+              print(f"Created {destination.name}: {len(result)} subtitle cues")
+
+          clips = [
+              {
+                  "id": "FP-AUTO-002",
+                  "title": "AI productivity",
+                  "start": 633.16,
+                  "end": 668.56,
+                  "duration": 35.40,
+                  "reason": "Review-only edit boundary refined from transcript."
+              },
+              {
+                  "id": "FP-AUTO-007",
+                  "title": "Employees building their own tools",
+                  "start": 481.64,
+                  "end": 537.90,
+                  "duration": 56.26,
+                  "reason": "Review-only edit boundary refined from transcript."
+              }
+          ]
+
+          for clip in clips:
+              make_srt(
+                  clip["start"],
+                  clip["end"],
+                  OUT / f"{clip['id']}.srt"
+              )
+
+          manifest = {
+              "source_file": "Lauren Episode.mp4",
+              "status": "HUMAN_REVIEW_REQUIRED",
+              "video_format": "1080x1920 vertical canvas with full source frame over blurred background",
+              "subtitles": "Separate synchronized SRT sidecar files; not burned into preview video",
+              "clips": clips
+          }
+
+          (OUT / "preview-manifest.json").write_text(
+              json.dumps(manifest, indent=2),
+              encoding="utf-8"
+          )
+          PY
+
+          make_preview() {
+            local ID="$1"
+            local START="$2"
+            local DURATION="$3"
+            local DEST="$OUT/$ID.mp4"
+
+            echo "Creating $ID..."
+
+            ffmpeg -nostdin -hide_banner -loglevel error -y \
+              -i "$VIDEO" \
+              -ss "$START" \
+              -t "$DURATION" \
+              -filter_complex \
+              "[0:v:0]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]" \
+              -map "[v]" \
+              -map "0:a:0?" \
+              -r 30 \
+              -c:v libx264 \
+              -preset veryfast \
+              -crf 23 \
+              -pix_fmt yuv420p \
+              -c:a aac \
+              -b:a 160k \
+              -movflags +faststart \
+              "$DEST"
+
+            test -s "$DEST"
+            echo "Created: $DEST"
+          }
+
+          make_preview "FP-AUTO-002" "633.16" "35.40"
+          make_preview "FP-AUTO-007" "481.64" "56.26"
+
+          echo "=== PREVIEW VALIDATION ==="
+
+          for file in "$OUT"/*.mp4; do
+            test -s "$file"
+            ffprobe -v error \
+              -show_entries stream=codec_type,width,height \
+              -of compact=p=0:nk=0 \
+              "$file"
+          done
+
+          echo "REVIEW PREVIEW GENERATION PASSED"
+
+      # STEP 9: UPLOAD REVIEW PREVIEWS
+      - name: Upload review-only video previews
+        uses: actions/upload-artifact@v7
+        with:
+          name: lauren-episode-previews-${{ github.run_number }}
+          path: /tmp/cliporbit/previews/
+          if-no-files-found: error
+          retention-days: 14
