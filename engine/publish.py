@@ -173,7 +173,9 @@ def main():
         m=ffprobe(video)
         if (m["width"],m["height"])!=(1080,1920):issues.append(f"{clip['candidate_id']} must be 1080x1920")
         if not m["audio"]:issues.append(f"{clip['candidate_id']} has no audio")
-        if not 3<=m["duration"]<=60:issues.append(f"{clip['candidate_id']} duration outside 3-60 seconds")
+        minimum=float(campaign.get("output",{}).get("minimum_duration_seconds",30))
+        maximum=float(campaign.get("output",{}).get("maximum_duration_seconds",60))
+        if not minimum<=m["duration"]<=maximum:issues.append(f"{clip['candidate_id']} duration outside campaign limits {minimum:g}-{maximum:g}s")
       report={"campaign_id":cid,"source_run_id":str(a.source_run_id),"candidate_ids":ids,"platforms":platforms,
         "mode":"LIVE" if a.publish_live else "DRY_RUN","blocked":bool(issues),"issues":issues,"uploads":[]}
       if not a.publish_live:
