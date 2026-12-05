@@ -56,7 +56,13 @@ def make_cues(words,start,end):
         lines[i]=(lines[i]+" "+tok).strip(); group.append(w)
         if tok.endswith((".", "?", "!")): flush(); group.clear(); lines=["",""]
     flush()
-    return [x for x in cues if x["end"]>x["start"] and x["text"].strip()]
+    cues=[x for x in cues if x["end"]>x["start"] and x["text"].strip()]
+    # Whisper word timings can overlap slightly. Keep adjacent caption events
+    # separate so players do not render two subtitle blocks at once.
+    for i in range(len(cues)-1):
+        if cues[i]["end"] >= cues[i+1]["start"]:
+            cues[i]["end"]=max(cues[i]["start"]+0.08,cues[i+1]["start"]-0.03)
+    return [x for x in cues if x["end"]>x["start"]]
 
 def stamp(t,vtt=False):
     ms=max(0,round(t*1000)); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
@@ -65,6 +71,40 @@ def stamp(t,vtt=False):
 def write_subs(cues,srt,vtt):
     srt.write_text("\n\n".join(f"{i}\n{stamp(c['start'])} --> {stamp(c['end'])}\n{c['text']}" for i,c in enumerate(cues,1))+"\n",encoding="utf-8")
     vtt.write_text("WEBVTT\n\n"+"\n\n".join(f"{stamp(c['start'],True)} --> {stamp(c['end'],True)}\n{c['text']}" for c in cues)+"\n",encoding="utf-8")
+
+def ass_stamp(t):
+    total=max(0,round(float(t)*100))
+    hours,rem=divmod(total,360000)
+    minutes,rem=divmod(rem,6000)
+    seconds,centiseconds=divmod(rem,100)
+    return f"{hours}:{minutes:02}:{seconds:02}.{centiseconds:02}"
+
+def ass_escape(text):
+    # Prevent transcript text from being interpreted as ASS styling commands.
+    return (str(text).replace("\\", "\\\\").replace("{", "\\{")
+            .replace("}", "\\}").replace("\n", r"\N"))
+
+def write_ass(cues,path,width=1080,height=1920,font_size=38,bottom_margin=780):
+    header=f"""[Script Info]
+Title: ClipOrbit readable subtitles
+ScriptType: v4.00+
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+PlayResX: {width}
+PlayResY: {height}
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,{font_size},&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,70,70,{bottom_margin},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    dialogues="\n".join(
+        f"Dialogue: 0,{ass_stamp(c['start'])},{ass_stamp(c['end'])},Default,,0,0,0,,{ass_escape(c['text'])}"
+        for c in cues
+    )
+    path.write_text(header+dialogues+"\n",encoding="utf-8")
 
 def probe(path):
     return json.loads(cmd(["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type,width,height","-of","json",str(path)]))
@@ -75,13 +115,16 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
     start,end,notes=bounds(c,words,source_duration,minimum,maximum); dur=end-start
     if not minimum<=dur<=maximum: raise ValueError(f"candidate duration {dur:.2f}s outside {minimum:g}-{maximum:g}s")
     for d in ("videos","subtitles","posters"): (out/d).mkdir(parents=True,exist_ok=True)
-    mp4=out/"videos"/f"{cid}.mp4"; srt=out/"subtitles"/f"{cid}.srt"; vtt=out/"subtitles"/f"{cid}.vtt"; jpg=out/"posters"/f"{cid}.jpg"
+    mp4=out/"videos"/f"{cid}.mp4"; srt=out/"subtitles"/f"{cid}.srt"; vtt=out/"subtitles"/f"{cid}.vtt"; ass=out/"subtitles"/f"{cid}.ass"; jpg=out/"posters"/f"{cid}.jpg"
     cues=make_cues(words,start,end)
     if not cues: raise ValueError("no word-level caption cues")
     write_subs(cues,srt,vtt)
+    # Match the subtitle canvas to the portrait output resolution. The old
+    # default SRT canvas scaled a 54pt font to several hundred pixels.
+    write_ass(cues,ass,width,height,font_size=38,bottom_margin=780)
     filt=(f"[0:v]split=2[b][f];[b]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=8:2,scale={width}:{height}[bg];"
           f"[f]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps},"
-          f"subtitles=filename='{srt.as_posix()}':force_style='FontName=DejaVu Sans,FontSize=54,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=70'[v]")
+          f"subtitles=filename='{ass.as_posix()}'[v]")
     cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",str(video),"-t",str(dur),
          "-filter_complex",filt,"-map","[v]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","24","-pix_fmt","yuv420p",
          "-r",str(fps),"-c:a","aac","-b:a","112k","-movflags","+faststart",str(mp4)])
@@ -96,7 +139,7 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
         "hook_idea":c.get("hook_idea") or c.get("neutral_hook_idea",""),"primary_topic":c.get("primary_topic",""),
         "score":c.get("score"),"start_seconds":start,"end_seconds":end,"duration_seconds":round(actual,2),
         "transcript_excerpt":c.get("transcript_excerpt",""),"boundary_review_notes":notes,"caption_count":len(cues),
-        "video_path":f"videos/{cid}.mp4","subtitle_path":f"subtitles/{cid}.srt","webvtt_path":f"subtitles/{cid}.vtt",
+        "video_path":f"videos/{cid}.mp4","subtitle_path":f"subtitles/{cid}.srt","webvtt_path":f"subtitles/{cid}.vtt","ass_subtitle_path":f"subtitles/{cid}.ass",
         "poster_path":f"posters/{cid}.jpg","video_bytes":mp4.stat().st_size,"render_status":"passed","human_review_required":True}
 
 def main():

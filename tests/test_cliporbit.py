@@ -22,6 +22,10 @@ class RendererUnitTests(unittest.TestCase):
         self.assertGreaterEqual(cues[0]["start"],0)
         self.assertTrue(all(c["end"]>c["start"] and c["text"].strip() for c in cues))
         self.assertTrue(all(len(c["text"].splitlines())<=2 for c in cues))
+        self.assertTrue(all(
+            cues[i]["end"] < cues[i+1]["start"]
+            for i in range(len(cues)-1)
+        ))
 
     def test_invalid_bounds_rejected(self):
         with self.assertRaises(ValueError):
