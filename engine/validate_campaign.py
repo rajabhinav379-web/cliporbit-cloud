@@ -64,8 +64,10 @@ def main():
     for name in ("youtube", "facebook"):
         block = destinations.get(name)
         require(isinstance(block, dict) and isinstance(block.get("enabled"), bool), f"Destination {name} must explicitly enable/disable")
+    if destinations["youtube"]["enabled"]:
+        require(isinstance(destinations["youtube"].get("publisher_channel_id"), str), "YouTube publisher_channel_id must be a string; leave blank until verified")
     if destinations["facebook"]["enabled"]:
-        require(bool(re.fullmatch(r"v[0-9]+\\.[0-9]+", str(pub.get("facebook_graph_api_version", "")))), "Set a verified Graph API version before enabling Facebook")
+        require(bool(re.fullmatch(r"v[0-9]+\.[0-9]+", str(pub.get("facebook_graph_api_version", "")))), "Set a verified Graph API version before enabling Facebook")
     require(submission.get("approval_required") is True, "Submission approval must remain mandatory")
     print("===== CLIPORBIT CAMPAIGN VALIDATION PASSED =====")
     print(f"Campaign: {cid}")
