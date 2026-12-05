@@ -82,8 +82,8 @@ jobs:
           if not (3 <= minimum <= maximum <= 180):
               raise SystemExit("Campaign duration settings must satisfy 3 <= minimum <= maximum <= 180")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
-              env.write(f"MIN_CLIP_DURATION={minimum:g}\\n")
-              env.write(f"MAX_CLIP_DURATION={maximum:g}\\n")
+              env.write(f"MIN_CLIP_DURATION={minimum:g}\n")
+              env.write(f"MAX_CLIP_DURATION={maximum:g}\n")
           PY
 
       # =========================================
@@ -658,8 +658,8 @@ jobs:
             --transcript "$TRANSCRIPT" \
             --output-dir "$OUTPUT_DIR" \
             --campaign-id "$CAMPAIGN_ID" \
-            --min-duration 30 \
-            --max-duration 60 \
+            --min-duration "$MIN_CLIP_DURATION" \
+            --max-duration "$MAX_CLIP_DURATION" \
             --max-candidates "$MAX_CANDIDATES"
 
           test -s "$OUTPUT_DIR/detected-moments.json"
@@ -713,8 +713,8 @@ jobs:
             --output-dir "$PACKAGE" \
             --campaign-id "$CAMPAIGN_ID" \
             --width 1080 --height 1920 --fps 30 \
-            --max-candidates "$MAX_CANDIDATES" \\
-            --min-duration "$MIN_CLIP_DURATION" \\
+            --max-candidates "$MAX_CANDIDATES" \
+            --min-duration "$MIN_CLIP_DURATION" \
             --max-duration "$MAX_CLIP_DURATION"
           cp "$CANDIDATES" "$PACKAGE/candidates.json"
 
