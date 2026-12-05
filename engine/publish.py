@@ -82,7 +82,7 @@ def upload_youtube(path,title,description,campaign):
       scopes=["https://www.googleapis.com/auth/youtube.upload","https://www.googleapis.com/auth/youtube.readonly"])
     api=build("youtube","v3",credentials=creds,cache_discovery=False)
     channel=api.channels().list(part="id",mine=True,maxResults=1).execute().get("items",[])
-    expected=str(campaign.get("platforms",{}).get("youtube",{}).get("channel_id",""))
+    expected=str(campaign.get("publishing",{}).get("destinations",{}).get("youtube",{}).get("publisher_channel_id",""))
     if len(channel)!=1 or not expected or channel[0].get("id")!=expected:
       raise RuntimeError("YouTube OAuth account does not match configured campaign channel ID")
     privacy=str(campaign.get("publishing",{}).get("youtube_privacy_status","unlisted"))
@@ -156,7 +156,7 @@ def main():
         if not cap.get(key):issues.append(f"{label} is not confirmed")
       if cap.get("client_tags_required") is True and not cap.get("required_client_tags"):issues.append("Required client tags not configured")
       if campaign.get("publishing",{}).get("enabled") is not True:issues.append("Campaign publishing integration disabled")
-      if "youtube" in platforms and not campaign.get("platforms",{}).get("youtube",{}).get("channel_id"):issues.append("YouTube channel ID not configured")
+      if "youtube" in platforms and not campaign.get("publishing",{}).get("destinations",{}).get("youtube",{}).get("publisher_channel_id"):issues.append("Publishing YouTube channel ID not configured")
       for clip in selected:
         video=a.package/clip["video_path"]
         if not video.is_file():issues.append(f"{clip['candidate_id']} MP4 missing");continue
