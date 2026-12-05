@@ -347,8 +347,9 @@ def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_d
         if len(selected) >= max_candidates:
             break
 
+    campaign_prefix = re.sub(r"[^A-Z0-9]+", "-", args.campaign_id.upper()).strip("-")[:18] or "CAMPAIGN"
     for rank, candidate in enumerate(selected, start=1):
-        candidate["candidate_id"] = f"FP-AUTO-{rank:03d}"
+        candidate["candidate_id"] = f"CO-{campaign_prefix}-{rank:03d}"
         candidate["rank"] = rank
     return selected
 
