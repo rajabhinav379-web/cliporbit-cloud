@@ -27,7 +27,7 @@ class SyntheticMediaRenderTests(unittest.TestCase):
             self.assertIn("PlayResX: 1080",ass_text)
             self.assertIn("PlayResY: 1920",ass_text)
             self.assertIn("Default,DejaVu Sans,38",ass_text)
-            self.assertIn(",2,70,70,480,1",ass_text)
+            self.assertIn(",2,70,70,780,1",ass_text)
             self.assertTrue((root/"package"/result["poster_path"]).is_file())
             meta=probe(mp4)
             video=next(x for x in meta["streams"] if x["codec_type"]=="video")
