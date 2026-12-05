@@ -1,9 +1,11 @@
 import sys, unittest
 from pathlib import Path
+from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from engine.render_candidates import words_from, make_cues, bounds
 from engine.publish import eligibility_issues
+import engine.detect_moments as detector
 
 class RendererUnitTests(unittest.TestCase):
     def test_word_loader_filters_bad_timestamps(self):
@@ -24,6 +26,35 @@ class RendererUnitTests(unittest.TestCase):
     def test_invalid_bounds_rejected(self):
         with self.assertRaises(ValueError):
             bounds({"candidate_id":"CO-FIRST-PRESS-001","start_seconds":50,"end_seconds":20},[],100)
+
+class DetectorUnitTests(unittest.TestCase):
+    def test_candidate_ids_are_scoped_to_campaign(self):
+        segments = [
+            {"start": 0.0, "end": 10.0},
+            {"start": 10.0, "end": 20.0},
+            {"start": 20.0, "end": 30.0},
+        ]
+
+        def fake_score(window, min_duration, max_duration):
+            start = window[0]["start"]
+            end = window[-1]["end"]
+            return {
+                "start_seconds": start,
+                "end_seconds": end,
+                "duration_seconds": end - start,
+                "score": 10.0,
+                "word_count": 60,
+            }
+
+        with patch.object(detector, "score_window", side_effect=fake_score):
+            candidates = detector.detect_candidates(
+                segments, 30.0, 60.0, 12, "first-press"
+            )
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["candidate_id"], "CO-FIRST-PRESS-001")
+        self.assertEqual(candidates[0]["rank"], 1)
+
 
 class EligibilityTests(unittest.TestCase):
     def test_unverified_account_blocks_publishing(self):

@@ -87,7 +87,7 @@ jobs:
           PY
 
       # =========================================
-      # STEP 1: DOWNLOAD LAUREN EPISODE
+      # STEP 1: DOWNLOAD CONFIGURED EPISODE
       # =========================================
 
       - name: Download authorized First Press footage
@@ -191,7 +191,7 @@ jobs:
           SENSITIVE_VALUES.append(access_token)
           print("Dropbox authentication successful.")
 
-          print("Step 2: Requesting Lauren episode...")
+          print(f"Step 2: Requesting {FILENAME}...")
           api_arguments = {
               "url": SHARED_URL,
               "path": "/" + FILENAME
@@ -361,8 +361,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          VIDEO="/tmp/cliporbit/Lauren Episode.mp4"
-          AUDIO="/tmp/cliporbit/lauren-audio.wav"
+          VIDEO="/tmp/cliporbit/${EPISODE_FILENAME}"
+          AUDIO="/tmp/cliporbit/episode-audio.wav"
 
           if [ ! -s "$VIDEO" ]; then
             echo "ERROR: Source video is missing."
@@ -461,7 +461,7 @@ jobs:
           from pathlib import Path
           from faster_whisper import WhisperModel
 
-          AUDIO = Path("/tmp/cliporbit/lauren-audio.wav")
+          AUDIO = Path("/tmp/cliporbit/episode-audio.wav")
           OUTPUT_DIR = Path("/tmp/cliporbit/transcript")
           OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
