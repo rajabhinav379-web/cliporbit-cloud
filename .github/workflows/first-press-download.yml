@@ -658,6 +658,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if ! [[ "$MAX_CANDIDATES" =~ ^[0-9]+$ ]] || [ "$MAX_CANDIDATES" -lt 1 ] || [ "$MAX_CANDIDATES" -gt 12 ]; then
+            echo "ERROR: max_candidates must be between 1 and 12."
+            exit 1
+          fi
           ROOT="/tmp/cliporbit"
           VIDEO="$ROOT/\${EPISODE_FILENAME}"
           TRANSCRIPT="$ROOT/transcript/transcript.json"
