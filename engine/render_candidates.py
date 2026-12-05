@@ -51,7 +51,8 @@ def make_cues(words,start,end):
     for w in selected:
         tok=w["text"]; i=0 if not lines[0] or len((lines[0]+" "+tok).strip())<=28 else 1
         if len(group)>=6 or (lines[i] and len((lines[i]+" "+tok).strip())>28):
-            flush(); group.clear(); lines=["",""]; i=0
+            flush(); group.clear(); lines=["",""]
+            i=0
         lines[i]=(lines[i]+" "+tok).strip(); group.append(w)
         if tok.endswith((".", "?", "!")): flush(); group.clear(); lines=["",""]
     flush()
