@@ -78,6 +78,7 @@ publishing:
   destinations:
     youtube:
       enabled: true
+      publisher_channel_id: ""
       note: Confirm the creator-owned channel ID before live uploads.
     facebook:
       enabled: false
