@@ -84,7 +84,7 @@ def ass_escape(text):
     return (str(text).replace("\\", "\\\\").replace("{", "\\{")
             .replace("}", "\\}").replace("\n", r"\N"))
 
-def write_ass(cues,path,width=1080,height=1920,font_size=34,bottom_margin=780):
+def write_ass(cues,path,width=1080,height=1920,font_size=38,bottom_margin=480):
     header=f"""[Script Info]
 Title: ClipOrbit readable subtitles
 ScriptType: v4.00+
