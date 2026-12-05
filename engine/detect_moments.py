@@ -359,6 +359,7 @@ def main() -> int:
     parser.add_argument("--min-duration", type=float, default=30.0)
     parser.add_argument("--max-duration", type=float, default=60.0)
     parser.add_argument("--max-candidates", type=int, default=12)
+    parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "first-press"))
     args = parser.parse_args()
 
     if args.min_duration <= 0 or args.max_duration <= args.min_duration:
@@ -380,7 +381,7 @@ def main() -> int:
         return 2
 
     report = {
-        "campaign_id": "first-press",
+        "campaign_id": args.campaign_id,
         "source_file": metadata.get("source_file", transcript_path.name),
         "transcript_model": metadata.get("model", "unknown"),
         "language": metadata.get("language", "unknown"),
