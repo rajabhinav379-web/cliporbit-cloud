@@ -121,7 +121,7 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
     write_subs(cues,srt,vtt)
     # Match the subtitle canvas to the portrait output resolution. The old
     # default SRT canvas scaled a 54pt font to several hundred pixels.
-    write_ass(cues,ass,width,height,font_size=34,bottom_margin=780)
+    write_ass(cues,ass,width,height,font_size=38,bottom_margin=780)
     filt=(f"[0:v]split=2[b][f];[b]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=8:2,scale={width}:{height}[bg];"
           f"[f]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps},"
           f"subtitles=filename='{ass.as_posix()}'[v]")
