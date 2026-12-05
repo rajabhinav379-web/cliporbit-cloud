@@ -1,6 +1,104 @@
 {
   "schema_version": 1,
   "campaign_id": "first-press",
-  "decisions": {},
-  "notes": "Use the owner-triggered ClipOrbit Record Approvals workflow to save decisions after watching the exact review artifact."
+  "decisions": {
+    "CO-FIRST-PRESS-001": {
+      "candidate_id": "CO-FIRST-PRESS-001",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-002": {
+      "candidate_id": "CO-FIRST-PRESS-002",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-003": {
+      "candidate_id": "CO-FIRST-PRESS-003",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-006": {
+      "candidate_id": "CO-FIRST-PRESS-006",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-005": {
+      "candidate_id": "CO-FIRST-PRESS-005",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-004": {
+      "candidate_id": "CO-FIRST-PRESS-004",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-007": {
+      "candidate_id": "CO-FIRST-PRESS-007",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-008": {
+      "candidate_id": "CO-FIRST-PRESS-008",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-009": {
+      "candidate_id": "CO-FIRST-PRESS-009",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-012": {
+      "candidate_id": "CO-FIRST-PRESS-012",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-011": {
+      "candidate_id": "CO-FIRST-PRESS-011",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    },
+    "CO-FIRST-PRESS-010": {
+      "candidate_id": "CO-FIRST-PRESS-010",
+      "decision": "approved",
+      "notes": "",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-05T17:38:10.642097+00:00",
+      "source_run_id": "47545001347"
+    }
+  },
+  "notes": "Use the owner-triggered ClipOrbit Record Approvals workflow to save decisions after watching the exact review artifact.",
+  "updated_at": "2026-12-05T17:38:10.642097+00:00"
 }
