@@ -372,6 +372,12 @@ jobs:
       # STEP 5: WHISPER TRANSCRIPTION
       # =========================================
 
+      - name: Cache faster-whisper model files
+        uses: actions/cache@v4
+        with:
+          path: /tmp/cliporbit/hf-cache
+          key: cliporbit-whisper-small-${{ runner.os }}-ct2-v1
+
       - name: Transcribe episode with Whisper
         env:
           WHISPER_MODEL: small
@@ -608,91 +614,49 @@ jobs:
           if-no-files-found: error
           retention-days: 30
          
-      # STEP 8: CREATE REVIEW-ONLY VERTICAL PREVIEWS
-      - name: Create two review-only video previews
+      # =========================================
+      # STEP 8: CREATE CAPTIONED VERTICAL PREVIEWS IN ONE ENCODE PASS
+      # =========================================
+
+      - name: Create fast, permanently captioned vertical previews
         shell: bash
         run: |
           set -euo pipefail
 
-          VIDEO="/tmp/cliporbit/Lauren Episode.mp4"
-          SRT="/tmp/cliporbit/transcript/transcript.srt"
-          OUT="/tmp/cliporbit/previews"
+          ROOT="/tmp/cliporbit"
+          VIDEO="$ROOT/Lauren Episode.mp4"
+          TRANSCRIPT="$ROOT/transcript/transcript.json"
+          OUT="$ROOT/captioned-previews"
 
           mkdir -p "$OUT"
 
           test -s "$VIDEO" || { echo "ERROR: Source video missing."; exit 1; }
-          test -s "$SRT" || { echo "ERROR: Whisper SRT missing."; exit 1; }
-          command -v ffmpeg >/dev/null || { echo "ERROR: FFmpeg is not installed."; exit 1; }
-          command -v ffprobe >/dev/null || { echo "ERROR: FFprobe is not installed."; exit 1; }
+          test -s "$TRANSCRIPT" || { echo "ERROR: Whisper transcript JSON missing."; exit 1; }
+          command -v ffmpeg >/dev/null 2>&1 || { echo "ERROR: FFmpeg is not installed."; exit 1; }
+          command -v ffprobe >/dev/null 2>&1 || { echo "ERROR: FFprobe is not installed."; exit 1; }
+
+          # FFmpeg's subtitles filter needs libass support and an installed font.
+          if ! ffmpeg -hide_banner -filters 2>&1 | grep -qE '[[:space:]]subtitles[[:space:]]'; then
+            echo "ERROR: This FFmpeg build does not include the subtitles filter."
+            exit 1
+          fi
+
+          sudo apt-get install -y fontconfig fonts-dejavu-core
+          fc-cache -f >/dev/null
+          fc-match "DejaVu Sans" >/dev/null
+
+          echo "=== CLIPORBIT ONE-PASS PREVIEW GENERATION ==="
+          echo "Rendering final vertical videos with subtitles in one encode per clip."
 
           python - <<'PY'
-          import re
           import json
+          import re
           from pathlib import Path
 
-          SRT = Path("/tmp/cliporbit/transcript/transcript.srt")
-          OUT = Path("/tmp/cliporbit/previews")
+          ROOT = Path("/tmp/cliporbit")
+          TRANSCRIPT = ROOT / "transcript" / "transcript.json"
+          OUT = ROOT / "captioned-previews"
           OUT.mkdir(parents=True, exist_ok=True)
-
-          def to_seconds(value):
-              value = value.strip().replace(",", ".")
-              match = re.fullmatch(r"(\d{2}):(\d{2}):(\d{2})\.(\d{3})", value)
-              if not match:
-                  raise ValueError(f"Invalid SRT timestamp: {value}")
-              hours, minutes, seconds, millis = map(int, match.groups())
-              return hours * 3600 + minutes * 60 + seconds + millis / 1000
-
-          def to_srt_time(value):
-              millis = max(0, round(value * 1000))
-              hours, remainder = divmod(millis, 3_600_000)
-              minutes, remainder = divmod(remainder, 60_000)
-              seconds, millis = divmod(remainder, 1000)
-              return f"{hours:02}:{minutes:02}:{seconds:02},{millis:03}"
-
-          def make_srt(start, end, destination):
-              raw = SRT.read_text(encoding="utf-8-sig")
-              blocks = re.split(r"\r?\n\s*\r?\n", raw.strip())
-              result = []
-
-              for block in blocks:
-                  lines = [line.rstrip("\r") for line in block.splitlines() if line.strip()]
-                  timing_index = next(
-                      (i for i, line in enumerate(lines) if "-->" in line),
-                      None
-                  )
-                  if timing_index is None:
-                      continue
-
-                  left, right = lines[timing_index].split("-->", 1)
-                  cue_start = to_seconds(left)
-                  cue_end = to_seconds(right.strip().split()[0])
-                  clipped_start = max(start, cue_start)
-                  clipped_end = min(end, cue_end)
-
-                  if clipped_end <= clipped_start:
-                      continue
-
-                  text_lines = lines[timing_index + 1:]
-                  if not text_lines:
-                      continue
-
-                  result.append(
-                      f"{len(result) + 1}\n"
-                      f"{to_srt_time(clipped_start - start)} --> "
-                      f"{to_srt_time(clipped_end - start)}\n"
-                      f"{chr(10).join(text_lines)}"
-                  )
-
-              if not result:
-                  raise SystemExit(
-                      f"No subtitle cues found for {start:.2f}-{end:.2f} seconds."
-                  )
-
-              destination.write_text(
-                  "\n\n".join(result) + "\n",
-                  encoding="utf-8"
-              )
-              print(f"Created {destination.name}: {len(result)} subtitle cues")
 
           clips = [
               {
@@ -713,47 +677,172 @@ jobs:
               }
           ]
 
+          data = json.loads(TRANSCRIPT.read_text(encoding="utf-8"))
+          segments = data.get("segments", [])
+          words = []
+          for segment in segments:
+              for word in segment.get("words") or []:
+                  text = str(word.get("text", "")).strip()
+                  try:
+                      start = float(word["start"])
+                      end = float(word["end"])
+                  except (KeyError, TypeError, ValueError):
+                      continue
+                  if text and end > start:
+                      words.append({"text": text, "start": start, "end": end})
+
+          if not words:
+              raise SystemExit("ERROR: Transcript contains no word-level timestamps; refusing to create misleading captions.")
+
+          words.sort(key=lambda item: (item["start"], item["end"]))
+
+          def srt_time(seconds):
+              milliseconds = max(0, round(seconds * 1000))
+              hours, milliseconds = divmod(milliseconds, 3_600_000)
+              minutes, milliseconds = divmod(milliseconds, 60_000)
+              seconds_part, milliseconds = divmod(milliseconds, 1000)
+              return f"{hours:02}:{minutes:02}:{seconds_part:02},{milliseconds:03}"
+
+          def wrap_two_lines(tokens, width=34):
+              lines = []
+              current = ""
+              for token in tokens:
+                  candidate = token if not current else current + " " + token
+                  if len(candidate) <= width:
+                      current = candidate
+                  else:
+                      if current:
+                          lines.append(current)
+                      current = token
+              if current:
+                  lines.append(current)
+              if len(lines) > 2:
+                  return None
+              return "\n".join(lines)
+
+          def make_caption_cues(clip):
+              clip_start = clip["start"]
+              clip_end = clip["end"]
+              selected = []
+              for word in words:
+                  if word["end"] <= clip_start or word["start"] >= clip_end:
+                      continue
+                  selected.append({
+                      "text": word["text"],
+                      "start": max(word["start"], clip_start) - clip_start,
+                      "end": min(word["end"], clip_end) - clip_start,
+                  })
+
+              if not selected:
+                  raise SystemExit(f"ERROR: No word timestamps found in {clip['id']}.")
+
+              cues = []
+              current = []
+
+              def flush():
+                  nonlocal current
+                  if not current:
+                      return
+                  text = wrap_two_lines([item["text"] for item in current])
+                  if text is None:
+                      # Split defensively rather than allowing a three-line caption.
+                      midpoint = max(1, len(current) // 2)
+                      first, second = current[:midpoint], current[midpoint:]
+                      for group in (first, second):
+                          if group:
+                              rendered = wrap_two_lines([item["text"] for item in group])
+                              cues.append((group[0]["start"], group[-1]["end"], rendered or " ".join(x["text"] for x in group)))
+                  else:
+                      cues.append((current[0]["start"], current[-1]["end"], text))
+                  current = []
+
+              for item in selected:
+                  if current:
+                      previous = current[-1]
+                      proposed = [x["text"] for x in current] + [item["text"]]
+                      proposed_text = wrap_two_lines(proposed)
+                      gap = item["start"] - previous["end"]
+                      elapsed = item["end"] - current[0]["start"]
+                      punctuation = bool(re.search(r"[.!?…][\"')\]]?$", previous["text"]))
+                      if (
+                          gap > 0.45
+                          or len(current) >= 6
+                          or elapsed > 2.35
+                          or proposed_text is None
+                          or (punctuation and len(current) >= 3)
+                      ):
+                          flush()
+                  current.append(item)
+              flush()
+
+              output = []
+              for index, (start, end, text) in enumerate(cues, 1):
+                  if end <= start:
+                      continue
+                  output.append(
+                      f"{index}\n{srt_time(start)} --> {srt_time(end)}\n{text}"
+                  )
+              if not output:
+                  raise SystemExit(f"ERROR: Generated no caption cues for {clip['id']}.")
+              target = OUT / f"{clip['id']}.srt"
+              target.write_text("\n\n".join(output) + "\n", encoding="utf-8")
+              print(f"{clip['id']}: generated {len(output)} word-timed caption cues")
+
           for clip in clips:
-              make_srt(
-                  clip["start"],
-                  clip["end"],
-                  OUT / f"{clip['id']}.srt"
-              )
+              make_caption_cues(clip)
 
           manifest = {
               "source_file": "Lauren Episode.mp4",
               "status": "HUMAN_REVIEW_REQUIRED",
-              "video_format": "1080x1920 vertical canvas with full source frame over blurred background",
-              "subtitles": "Separate synchronized SRT sidecar files; not burned into preview video",
+              "video_format": "1080x1920 vertical canvas; low-resolution blurred background; original video fitted in foreground",
+              "caption_rendering": "permanently_burned_into_video_in_same_encode_pass",
+              "subtitle_style": {
+                  "font": "DejaVu Sans Bold",
+                  "font_size": 9,
+                  "margin_v": 36,
+                  "color": "white",
+                  "outline": "black",
+                  "maximum_lines": 2,
+                  "position": "lower_safe_area"
+              },
               "clips": clips
           }
-
           (OUT / "preview-manifest.json").write_text(
-              json.dumps(manifest, indent=2),
-              encoding="utf-8"
+              json.dumps(manifest, indent=2), encoding="utf-8"
           )
           PY
 
-          make_preview() {
+          render_clip() {
             local ID="$1"
             local START="$2"
             local DURATION="$3"
+            local SUBTITLE="$OUT/$ID.srt"
             local DEST="$OUT/$ID.mp4"
+            local START_TIME
+            local END_TIME
 
-            echo "Creating $ID..."
+            START_TIME="$(date +%s)"
+            test -s "$SUBTITLE" || { echo "ERROR: Subtitle file missing for $ID."; return 1; }
+
+            echo "Rendering $ID with fast input seeking and one video encode..."
+
+            # Seek before -i; downscale the blurred background before blur/upscale;
+            # render captions in this same filter graph and encode only once.
+            local FILTER
+            FILTER="[0:v:0]split=2[bgsrc][fgsrc];[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=270:480,boxblur=8:2,scale=1080:1920:flags=bilinear[bg];[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,subtitles=filename='$SUBTITLE':force_style='FontName=DejaVu Sans,FontSize=9,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=36'[v]"
 
             ffmpeg -nostdin -hide_banner -loglevel error -y \
-              -i "$VIDEO" \
               -ss "$START" \
+              -i "$VIDEO" \
               -t "$DURATION" \
-              -filter_complex \
-              "[0:v:0]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]" \
+              -filter_complex "$FILTER" \
               -map "[v]" \
               -map "0:a:0?" \
               -r 30 \
               -c:v libx264 \
-              -preset veryfast \
+              -preset ultrafast \
               -crf 23 \
+              -threads 2 \
               -pix_fmt yuv420p \
               -c:a aac \
               -b:a 160k \
@@ -761,275 +850,61 @@ jobs:
               "$DEST"
 
             test -s "$DEST"
-            echo "Created: $DEST"
-          }
 
-          make_preview "FP-AUTO-002" "633.16" "35.40"
-          make_preview "FP-AUTO-007" "481.64" "56.26"
+            local INFO
+            INFO="$(ffprobe -v error \
+              -show_entries stream=codec_type,width,height,codec_name \
+              -of compact=p=0:nk=0 "$DEST")"
+            echo "$INFO"
+            echo "$INFO" | grep -q 'width=1080'
+            echo "$INFO" | grep -q 'height=1920'
+            echo "$INFO" | grep -q 'codec_type=audio'
 
-          echo "=== PREVIEW VALIDATION ==="
-
-          for file in "$OUT"/*.mp4; do
-            test -s "$file"
-            ffprobe -v error \
-              -show_entries stream=codec_type,width,height \
-              -of compact=p=0:nk=0 \
-              "$file"
-          done
-
-          echo "REVIEW PREVIEW GENERATION PASSED"
-
-      # STEP 9: UPLOAD REVIEW PREVIEWS
-      - name: Upload review-only video previews
-        uses: actions/upload-artifact@v7
-        with:
-          name: lauren-episode-previews-${{ github.run_number }}
-          path: /tmp/cliporbit/previews/
-          if-no-files-found: error
-          retention-days: 14
-        
-      # STEP 10: BURN SUBTITLES PERMANENTLY INTO THE MP4 FILES
-      - name: Install subtitle fonts and verify FFmpeg support
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Checking FFmpeg subtitle rendering support..."
-
-          if ! ffmpeg -hide_banner -filters 2>&1 | grep -q " subtitles "; then
-            echo "ERROR: FFmpeg subtitles filter is unavailable."
-            exit 1
-          fi
-
-          sudo apt-get update -y
-          sudo apt-get install -y fontconfig fonts-dejavu-core
-          fc-cache -f
-
-          echo "Subtitle renderer:"
-          ffmpeg -hide_banner -filters 2>&1 | grep " subtitles "
-          fc-match "DejaVu Sans"
-
-          echo "SUBTITLE RENDERER READY"
-
-      - name: Format subtitles and burn them into preview videos
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          ROOT="/tmp/cliporbit"
-          SOURCE="$ROOT/previews"
-          OUTPUT="$ROOT/captioned-previews"
-
-          mkdir -p "$OUTPUT"
-
-          test -s "$SOURCE/FP-AUTO-002.mp4"
-          test -s "$SOURCE/FP-AUTO-002.srt"
-          test -s "$SOURCE/FP-AUTO-007.mp4"
-          test -s "$SOURCE/FP-AUTO-007.srt"
-
-          echo "=== CLIPORBIT PERMANENT SUBTITLE ENGINE ==="
-
-          python - <<'PY'
+            # Extract a proof frame at the midpoint of the first caption cue.
+            local PROOF_TIME
+            PROOF_TIME="$(python - "$SUBTITLE" <<'PY'
           import re
-          import json
+          import sys
           from pathlib import Path
-
-          SOURCE = Path("/tmp/cliporbit/previews")
-          OUTPUT = Path("/tmp/cliporbit/captioned-previews")
-          OUTPUT.mkdir(parents=True, exist_ok=True)
-
-          def parse_time(value):
-              match = re.fullmatch(
-                  r"(\d{2}):(\d{2}):(\d{2})[,.](\d{3})",
-                  value.strip()
-              )
-              if not match:
-                  raise ValueError(f"Invalid SRT timestamp: {value}")
-
-              h, m, s, ms = map(int, match.groups())
-              return h * 3600 + m * 60 + s + ms / 1000
-
-          def format_time(value):
-              ms = round(value * 1000)
-              h, ms = divmod(ms, 3600000)
-              m, ms = divmod(ms, 60000)
-              s, ms = divmod(ms, 1000)
-              return f"{h:02}:{m:02}:{s:02},{ms:03}"
-
-          def wrap_words(text, width=34):
-              words = re.sub(r"\s+", " ", text).strip().split()
-              lines = []
-              current = ""
-
-              for word in words:
-                  if not current:
-                      current = word
-                  elif len(current) + len(word) + 1 <= width:
-                      current += " " + word
-                  else:
-                      lines.append(current)
-                      current = word
-
-              if current:
-                  lines.append(current)
-
-              return [
-                  "\n".join(lines[i:i + 2])
-                  for i in range(0, len(lines), 2)
-              ]
-
-          def process_srt(clip_id):
-              source = SOURCE / f"{clip_id}.srt"
-              destination = OUTPUT / f"{clip_id}.srt"
-
-              raw = source.read_text(encoding="utf-8-sig")
-              blocks = re.split(r"\r?\n\s*\r?\n", raw.strip())
-
-              output_blocks = []
-
-              for block in blocks:
-                  lines = [
-                      line.strip()
-                      for line in block.splitlines()
-                      if line.strip()
-                  ]
-
-                  index = next(
-                      (i for i, line in enumerate(lines)
-                       if "-->" in line),
-                      None
-                  )
-
-                  if index is None:
-                      continue
-
-                  left, right = lines[index].split("-->", 1)
-                  start = parse_time(left)
-                  end = parse_time(right.strip().split()[0])
-
-                  if end <= start:
-                      continue
-
-                  text = " ".join(lines[index + 1:]).strip()
-                  if not text:
-                      continue
-
-                  chunks = wrap_words(text)
-
-                  weights = [
-                      max(1, len(chunk.replace("\n", " ")))
-                      for chunk in chunks
-                  ]
-
-                  total_weight = sum(weights)
-                  elapsed = 0.0
-
-                  for chunk, weight in zip(chunks, weights):
-                      chunk_start = start + (
-                          (end - start) * elapsed / total_weight
-                      )
-                      elapsed += weight
-
-                      chunk_end = start + (
-                          (end - start) * elapsed / total_weight
-                      )
-
-                      if chunk_end <= chunk_start:
-                          continue
-
-                      output_blocks.append(
-                          f"{len(output_blocks) + 1}\n"
-                          f"{format_time(chunk_start)} --> "
-                          f"{format_time(chunk_end)}\n"
-                          f"{chunk}"
-                      )
-
-              if not output_blocks:
-                  raise SystemExit(
-                      f"ERROR: No usable subtitles found for {clip_id}"
-                  )
-
-              destination.write_text(
-                  "\n\n".join(output_blocks) + "\n",
-                  encoding="utf-8"
-              )
-
-              print(
-                  f"{clip_id}: {len(output_blocks)} formatted captions"
-              )
-
-          for clip in ("FP-AUTO-002", "FP-AUTO-007"):
-              process_srt(clip)
-
-          manifest_path = SOURCE / "preview-manifest.json"
-
-          manifest = json.loads(
-              manifest_path.read_text(encoding="utf-8")
-          )
-
-          manifest["caption_rendering"] = "permanently_burned_into_video"
-          manifest["subtitle_style"] = {
-              "font": "DejaVu Sans Bold",
-              "font_size": 48,
-              "color": "white",
-              "outline": "black",
-              "maximum_lines": 2,
-              "position": "lower_safe_area"
-          }
-
-          (OUTPUT / "preview-manifest.json").write_text(
-              json.dumps(manifest, indent=2),
-              encoding="utf-8"
-          )
+          path = Path(sys.argv[1])
+          line = next((x for x in path.read_text(encoding="utf-8").splitlines() if "-->" in x), None)
+          if line is None:
+              raise SystemExit("No subtitle cue available for proof frame.")
+          left, right = [part.strip() for part in line.split("-->", 1)]
+          def seconds(value):
+              h, m, rest = value.replace(",", ".").split(":")
+              sec, millis = rest.split(".")
+              return int(h) * 3600 + int(m) * 60 + int(sec) + int(millis) / 1000
+          print(f"{(seconds(left) + seconds(right)) / 2:.3f}")
           PY
-
-          for ID in FP-AUTO-002 FP-AUTO-007; do
-
-            INPUT="$SOURCE/$ID.mp4"
-            SUBTITLE="$OUTPUT/$ID.srt"
-            TEMP="$OUTPUT/$ID-captioned.tmp.mp4"
-            FINAL="$OUTPUT/$ID.mp4"
-
-            echo "Burning subtitles into $ID..."
-
-            FILTER="subtitles=filename='$SUBTITLE':force_style='FontName=DejaVu Sans,FontSize=48,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=300'"
+          )"
 
             ffmpeg -nostdin -hide_banner -loglevel error -y \
-              -i "$INPUT" \
-              -vf "$FILTER" \
-              -map 0:v:0 \
-              -map '0:a?' \
-              -map_metadata 0 \
-              -c:v libx264 \
-              -preset ultrafast \
-              -crf 23 \
-              -pix_fmt yuv420p \
-              -c:a copy \
-              -movflags +faststart \
-              "$TEMP"
+              -ss "$PROOF_TIME" -i "$DEST" -frames:v 1 -update 1 -q:v 2 \
+              "$OUT/$ID-proof.jpg"
 
-            test -s "$TEMP"
-            mv "$TEMP" "$FINAL"
+            END_TIME="$(date +%s)"
+            echo "$ID render seconds: $((END_TIME - START_TIME))"
+            echo "$ID: ONE-PASS VIDEO AND SUBTITLE VALIDATION PASSED"
+          }
 
-            INFO="$(ffprobe -v error \
-              -select_streams v:0 \
-              -show_entries stream=width,height \
-              -of default=noprint_wrappers=1 \
-              "$FINAL")"
+          render_clip "FP-AUTO-002" "633.16" "35.40"
+          render_clip "FP-AUTO-007" "481.64" "56.26"
 
-            echo "$INFO"
+          echo "=== FINAL CAPTIONED PREVIEW VALIDATION ==="
+          test -s "$OUT/FP-AUTO-002.mp4"
+          test -s "$OUT/FP-AUTO-007.mp4"
+          test -s "$OUT/FP-AUTO-002.srt"
+          test -s "$OUT/FP-AUTO-007.srt"
+          test -s "$OUT/FP-AUTO-002-proof.jpg"
+          test -s "$OUT/FP-AUTO-007-proof.jpg"
+          echo "ONE-PASS CAPTIONED PREVIEW GENERATION PASSED"
 
-            [[ "$INFO" == *"width=1080"* ]]
-            [[ "$INFO" == *"height=1920"* ]]
+      # =========================================
+      # STEP 9: UPLOAD FINAL CAPTIONED PREVIEWS ONLY
+      # =========================================
 
-            echo "$ID: PERMANENT SUBTITLES PASSED"
-
-          done
-
-          echo "=== PERMANENT SUBTITLE GENERATION PASSED ==="
-
-      # STEP 11: UPLOAD CAPTIONED PREVIEWS
-      - name: Upload permanently captioned video previews
+      - name: Upload final captioned video previews
         uses: actions/upload-artifact@v7
         with:
           name: lauren-episode-captioned-previews-${{ github.run_number }}
