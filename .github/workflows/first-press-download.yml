@@ -33,9 +33,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      CAMPAIGN_ID: \${{ inputs.campaign_id }}
-      EPISODE_FILENAME: \${{ inputs.episode_filename }}
-      MAX_CANDIDATES: \${{ inputs.max_candidates }}
+      CAMPAIGN_ID: ${{ inputs.campaign_id }}
+      EPISODE_FILENAME: ${{ inputs.episode_filename }}
+      MAX_CANDIDATES: ${{ inputs.max_candidates }}
 
     steps:
       - name: Require repository owner before accessing Dropbox secrets
@@ -669,7 +669,7 @@ jobs:
           name: cliporbit-analysis-${{ github.run_id }}
           path: /tmp/cliporbit/transcript/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
          
       # =========================================
       # STEP 8: RENDER EVERY DETECTED CANDIDATE + BUILD REVIEW DASHBOARD
@@ -691,7 +691,7 @@ jobs:
             exit 1
           fi
           ROOT="/tmp/cliporbit"
-          VIDEO="$ROOT/\${EPISODE_FILENAME}"
+          VIDEO="$ROOT/${EPISODE_FILENAME}"
           TRANSCRIPT="$ROOT/transcript/transcript.json"
           CANDIDATES="$ROOT/transcript/candidates/detected-moments.json"
           PACKAGE="$ROOT/review-package"
@@ -710,9 +710,9 @@ jobs:
 
       - name: Build offline review dashboard
         env:
-          GITHUB_RUN_ID: \${{ github.run_id }}
-          GITHUB_REPOSITORY: \${{ github.repository }}
-          GITHUB_SERVER_URL: \${{ github.server_url }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
           python engine/build_review_dashboard.py \
@@ -731,7 +731,7 @@ jobs:
       - name: Upload complete review package
         uses: actions/upload-artifact@v7
         with:
-          name: cliporbit-review-package-\${{ github.run_id }}
+          name: cliporbit-review-package-${{ github.run_id }}
           path: /tmp/cliporbit/review-package/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
