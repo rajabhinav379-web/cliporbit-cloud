@@ -1,167 +1,81 @@
-
 #!/usr/bin/env python3
-"""Validate campaign configuration before cloud processing."""
-
+"""Validate one campaign's source, content, output and publishing safeguards."""
 from pathlib import Path
-import os
-import re
-import sys
-
+import os, re, sys
 try:
     import yaml
 except ImportError:
-    print("ERROR: PyYAML is not installed.")
-    sys.exit(1)
+    print("ERROR: PyYAML is not installed."); sys.exit(1)
 
+def fail(message):
+    print("ERROR:", message); sys.exit(1)
+def require(ok, message):
+    if not ok: fail(message)
+def is_number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
 
-def fail(message: str) -> None:
-    print(f"ERROR: {message}")
-    sys.exit(1)
-
-
-def require(condition: bool, message: str) -> None:
-    if not condition:
-        fail(message)
-
-
-def is_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def main() -> None:
-    campaign_id = os.getenv("CAMPAIGN_ID", "first-press").strip()
-
-    require(
-        bool(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", campaign_id)),
-        "Invalid campaign ID."
-    )
-
+def main():
+    cid = os.getenv("CAMPAIGN_ID", "first-press").strip()
+    require(bool(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", cid)), "Invalid campaign ID")
     root = Path(__file__).resolve().parents[1]
-    config_path = root / "campaigns" / f"{campaign_id}.yaml"
-
-    require(config_path.is_file(), f"Campaign not found: {campaign_id}")
-
+    path = root / "campaigns" / f"{cid}.yaml"
+    require(path.is_file(), f"Campaign not found: {cid}")
     try:
-        with config_path.open(encoding="utf-8") as file:
-            config = yaml.safe_load(file)
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         fail(f"Invalid YAML: {exc}")
-
-    require(isinstance(config, dict), "Invalid configuration.")
-
-    require(config.get("schema_version") == 1, "Unsupported schema version.")
-
-    sections = (
-        "campaign", "source", "platforms", "content",
-        "requirements", "caption", "submission",
-        "output", "storage", "safety"
-    )
-
-    for section in sections:
-        require(
-            isinstance(config.get(section), dict),
-            f"Missing or invalid section: {section}"
-        )
-
-    campaign = config["campaign"]
-    source = config["source"]
-    platforms = config["platforms"]
-    content = config["content"]
-    requirements = config["requirements"]
-    caption = config["caption"]
-    submission = config["submission"]
-    output = config["output"]
-    storage = config["storage"]
-    safety = config["safety"]
-
-    require(campaign.get("id") == campaign_id, "Campaign ID mismatch.")
-    require(campaign.get("active") is True, "Campaign is inactive.")
-
-    # Authorized source restrictions.
-    require(source.get("provider") == "dropbox", "Unsupported source provider.")
-    require(source.get("official_folder_only") is True,
-            "Official source-folder restriction missing.")
-    require(source.get("external_footage_allowed") is False,
-            "External footage must remain disabled.")
-
-    secret_name = source.get("secret_name")
-    require(
-        isinstance(secret_name, str)
-        and bool(re.fullmatch(r"[A-Z][A-Z0-9_]*", secret_name)),
-        "Invalid source secret name."
-    )
-
-    # Platform validation.
-    enabled_platforms = []
-
+    require(isinstance(cfg, dict) and cfg.get("schema_version") == 1, "Invalid campaign schema")
+    names = ("campaign", "source", "platforms", "content", "requirements", "caption", "submission",
+             "output", "storage", "publishing", "safety")
+    for name in names: require(isinstance(cfg.get(name), dict), f"Missing/invalid section: {name}")
+    c, s, platforms, content, req, caption, submission, out, storage, pub, safety = [cfg[x] for x in names]
+    require(c.get("id") == cid and c.get("active") is True, "Campaign ID mismatch or inactive")
+    require(s.get("provider") == "dropbox" and s.get("official_folder_only") is True, "Only authorized Dropbox source folders are supported")
+    require(s.get("external_footage_allowed") is False, "External footage must remain disabled")
+    require(isinstance(s.get("secret_name"), str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", s["secret_name"]), "Invalid Dropbox secret name")
+    enabled = []
     for name in ("instagram", "youtube", "tiktok"):
-        platform = platforms.get(name)
-        require(isinstance(platform, dict), f"Missing platform: {name}")
-
-        if platform.get("enabled") is True:
-            handle = platform.get("handle")
-            require(
-                isinstance(handle, str) and handle.startswith("@"),
-                f"Invalid handle for {name}."
-            )
-            enabled_platforms.append(name)
-
-    require(enabled_platforms, "No platforms enabled.")
-
-    # Campaign requirements.
-    audience = requirements.get("minimum_tier1_audience_percent")
-    engagement = requirements.get("minimum_engagement_percent")
-
-    require(is_number(audience) and 0 <= audience <= 100,
-            "Invalid audience percentage.")
-    require(is_number(engagement) and 0 <= engagement <= 100,
-            "Invalid engagement percentage.")
-    require(requirements.get("demographics_required") is True,
-            "Demographic verification must remain enabled.")
-    require(content.get("one_clear_business_lesson") is True,
-            "Business lesson requirement missing.")
-    require(content.get("comments_allowed") is False,
-            "Campaign commenting restriction must remain disabled.")
-
-    # Output validation.
+        block = platforms.get(name)
+        require(isinstance(block, dict), f"Missing platform block: {name}")
+        if block.get("enabled") is True:
+            require(isinstance(block.get("handle"), str) and block["handle"].startswith("@"), f"Invalid campaign handle: {name}")
+            enabled.append(name)
+    require(enabled, "No campaign platform is enabled")
+    audience, engagement = req.get("minimum_tier1_audience_percent"), req.get("minimum_engagement_percent")
+    require(is_number(audience) and 0 <= audience <= 100, "Invalid Tier-1 audience threshold")
+    require(is_number(engagement) and 0 <= engagement <= 100, "Invalid engagement threshold")
+    require(req.get("demographics_required") is True, "Demographic verification must remain enabled")
+    require(isinstance(req.get("visible_likes_required"), bool), "visible_likes_required must be explicit")
+    require(isinstance(req.get("minimum_post_lifetime_days"), int) and req["minimum_post_lifetime_days"] >= 0, "Invalid post lifetime")
+    require(content.get("one_clear_business_lesson") is True, "Business lesson requirement missing")
+    require(content.get("comments_allowed") is False, "Commenting must remain disabled")
+    require(content.get("profanity_allowed") is False and content.get("clickbait_allowed") is False, "Prohibited content rules missing")
     for key in ("width", "height", "fps"):
-        value = output.get(key)
-        require(
-            isinstance(value, int) and not isinstance(value, bool) and value > 0,
-            f"Invalid output setting: {key}"
-        )
-
-    require(output.get("width") == 1080, "Expected 1080px width.")
-    require(output.get("height") == 1920, "Expected 1920px height.")
-
-    # Temporary storage and publishing safeguards.
-    require(storage.get("persistent_video_storage") is False,
-            "Persistent video storage must be disabled.")
-    require(storage.get("cleanup_after_processing") is True,
-            "Temporary-file cleanup must be enabled.")
-
-    require(safety.get("automatic_publishing") is False,
-            "Automatic publishing must remain disabled.")
-    require(safety.get("automatic_commenting") is False,
-            "Automatic commenting must remain disabled.")
-    require(safety.get("human_approval_required") is True,
-            "Human approval is mandatory.")
-
-    print("\n===== CLIPORBIT CAMPAIGN VALIDATION =====")
-    print(f"Campaign: {campaign_id}")
-    print(f"Platforms: {', '.join(enabled_platforms)}")
-    print(f"Authorized source: {source['provider']}")
-    print(f"Audience threshold: {audience}%")
-    print(f"Engagement threshold: {engagement}%")
-    print(f"Output: {output['width']}x{output['height']} @ {output['fps']} FPS")
-    print("Storage: temporary cloud storage")
-    print("Human approval: REQUIRED")
-    print("Automatic publishing: DISABLED")
-    print("Automatic commenting: DISABLED")
-    print(f"Submission method confirmed: {submission.get('method_confirmed')}")
-    print(f"Disclosure status: {caption.get('advertising_disclosure')}")
-    print("\nCAMPAIGN CONFIGURATION VALIDATION PASSED")
-
-
-if __name__ == "__main__":
-    main()
+        require(isinstance(out.get(key), int) and out[key] > 0, f"Invalid output {key}")
+    require(out.get("width") == 1080 and out.get("height") == 1920, "Output must be 1080x1920")
+    minimum = out.get("minimum_duration_seconds", 30)
+    maximum = out.get("maximum_duration_seconds", 60)
+    require(is_number(minimum) and is_number(maximum) and 30 <= minimum <= maximum <= 60, "Invalid clip duration limits")
+    require(storage.get("persistent_video_storage") is False and storage.get("cleanup_after_processing") is True, "Temporary runner storage and cleanup must remain enabled")
+    require(safety.get("automatic_publishing") is False and safety.get("automatic_commenting") is False and safety.get("human_approval_required") is True, "Publishing/commenting must remain manual")
+    require(pub.get("enabled") is True and pub.get("live_publish_requires_workflow_confirmation") is True, "Publishing must stay approval-gated")
+    destinations = pub.get("destinations")
+    require(isinstance(destinations, dict), "Explicit publishing destinations required")
+    for name in ("youtube", "facebook"):
+        block = destinations.get(name)
+        require(isinstance(block, dict) and isinstance(block.get("enabled"), bool), f"Destination {name} must explicitly enable/disable")
+    if destinations["facebook"]["enabled"]:
+        require(bool(re.fullmatch(r"v[0-9]+\\.[0-9]+", str(pub.get("facebook_graph_api_version", "")))), "Set a verified Graph API version before enabling Facebook")
+    require(submission.get("approval_required") is True, "Submission approval must remain mandatory")
+    print("===== CLIPORBIT CAMPAIGN VALIDATION PASSED =====")
+    print(f"Campaign: {cid}")
+    print(f"Content platforms in brief: {', '.join(enabled)}")
+    print(f"Dropbox secret: {s['secret_name']}")
+    print(f"Audience: {audience}% | engagement: {engagement}%")
+    print(f"Output: {out['width']}x{out['height']} @ {out['fps']} FPS")
+    print("Temporary cloud storage | human review required | automatic publishing/comments disabled")
+    print("Destinations:", ", ".join(k for k,v in destinations.items() if v.get("enabled")))
+    print("Submission method confirmed:", submission.get("method_confirmed"))
+    print("CTA configured:", bool(caption.get("episode_cta_text")))
+    print("Disclosure configured:", bool(caption.get("advertising_disclosure_text")))
+if __name__ == "__main__": main()
