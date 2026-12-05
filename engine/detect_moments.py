@@ -321,7 +321,7 @@ def overlap_ratio(a: dict[str, Any], b: dict[str, Any]) -> float:
     return intersection / shorter if shorter > 0 else 0.0
 
 
-def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_duration: float, max_candidates: int) -> list[dict[str, Any]]:
+def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_duration: float, max_candidates: int, campaign_id: str) -> list[dict[str, Any]]:
     scored: list[dict[str, Any]] = []
     for i in range(len(segments)):
         window: list[dict[str, Any]] = []
@@ -347,7 +347,7 @@ def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_d
         if len(selected) >= max_candidates:
             break
 
-    campaign_prefix = re.sub(r"[^A-Z0-9]+", "-", args.campaign_id.upper()).strip("-")[:18] or "CAMPAIGN"
+    campaign_prefix = re.sub(r"[^A-Z0-9]+", "-", campaign_id.upper()).strip("-")[:18] or "CAMPAIGN"
     for rank, candidate in enumerate(selected, start=1):
         candidate["candidate_id"] = f"CO-{campaign_prefix}-{rank:03d}"
         candidate["rank"] = rank
@@ -373,7 +373,7 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     try:
         metadata, segments = load_segments(transcript_path)
-        candidates = detect_candidates(segments, args.min_duration, args.max_duration, args.max_candidates)
+        candidates = detect_candidates(segments, args.min_duration, args.max_duration, args.max_candidates, args.campaign_id)
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
