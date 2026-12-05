@@ -78,7 +78,7 @@ publishing:
   destinations:
     youtube:
       enabled: true
-      publisher_channel_id: ""
+      publisher_channel_id: "UC2_CND63-ZT9BSfbRfOUvaw"
       note: Confirm the creator-owned channel ID before live uploads.
     facebook:
       enabled: false
