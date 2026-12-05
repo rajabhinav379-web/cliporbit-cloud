@@ -9,9 +9,14 @@ on:
         default: first-press
         type: string
       episode_filename:
-        description: Exact video filename inside the authorized Dropbox folder
+        description: Exact root-level video filename inside the authorized Dropbox folder
         required: true
         default: Lauren Episode.mp4
+        type: string
+      dropbox_secret_name:
+        description: Repository secret name containing this campaign's authorized Dropbox folder URL
+        required: true
+        default: FIRST_PRESS_DROPBOX_URL
         type: string
       max_candidates:
         description: Maximum candidates to render (1-12)
@@ -46,10 +51,24 @@ jobs:
           python-version: "3.12"
 
       - name: Install campaign validation dependency
+        env:
+          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name }}
         run: |
+          set -euo pipefail
           python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
           python engine/validate_campaign.py
           python -m py_compile engine/detect_moments.py engine/render_candidates.py engine/build_review_dashboard.py
+          python - <<'PY'
+          import os
+          import yaml
+          from pathlib import Path
+          config = yaml.safe_load(Path(f"campaigns/{os.environ['CAMPAIGN_ID']}.yaml").read_text())
+          expected = config.get("source", {}).get("secret_name")
+          supplied = os.environ.get("DROPBOX_SECRET_NAME", "")
+          if expected != supplied:
+              raise SystemExit(f"Secret name mismatch: config expects {expected!r}, supplied {supplied!r}")
+          print("Campaign Dropbox secret name matches configuration.")
+          PY
 
       # =========================================
       # STEP 1: DOWNLOAD LAUREN EPISODE
@@ -59,7 +78,8 @@ jobs:
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
           DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
-          DROPBOX_URL: ${{ secrets.FIRST_PRESS_DROPBOX_URL }}
+          DROPBOX_URL: ${{ secrets[inputs.dropbox_secret_name] }}
+          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name }}
         shell: bash
         run: |
           set -euo pipefail
