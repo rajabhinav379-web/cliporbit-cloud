@@ -76,6 +76,14 @@ jobs:
           if expected != supplied:
               raise SystemExit(f"Secret name mismatch: config expects {expected!r}, supplied {supplied!r}")
           print("Campaign Dropbox secret name matches configuration.")
+          output = config.get("output", {})
+          minimum = float(output.get("minimum_duration_seconds", 30))
+          maximum = float(output.get("maximum_duration_seconds", 60))
+          if not (3 <= minimum <= maximum <= 180):
+              raise SystemExit("Campaign duration settings must satisfy 3 <= minimum <= maximum <= 180")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"MIN_CLIP_DURATION={minimum:g}\\n")
+              env.write(f"MAX_CLIP_DURATION={maximum:g}\\n")
           PY
 
       # =========================================
@@ -705,7 +713,9 @@ jobs:
             --output-dir "$PACKAGE" \
             --campaign-id "$CAMPAIGN_ID" \
             --width 1080 --height 1920 --fps 30 \
-            --max-candidates "$MAX_CANDIDATES"
+            --max-candidates "$MAX_CANDIDATES" \\
+            --min-duration "$MIN_CLIP_DURATION" \\
+            --max-duration "$MAX_CLIP_DURATION"
           cp "$CANDIDATES" "$PACKAGE/candidates.json"
 
       - name: Build offline review dashboard
