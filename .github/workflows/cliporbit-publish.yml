@@ -1,0 +1,128 @@
+name: ClipOrbit Publish Approved Clips
+
+on:
+  workflow_dispatch:
+    inputs:
+      campaign_id:
+        description: Campaign ID
+        required: true
+        default: first-press
+        type: string
+      source_run_id:
+        description: Processing workflow run ID
+        required: true
+        type: string
+      candidate_ids:
+        description: Comma-separated approved candidate IDs
+        required: true
+        type: string
+      platforms:
+        description: Authorized destination(s), must be enabled in campaign config
+        required: true
+        default: youtube
+        type: string
+      publish_live:
+        description: False is preflight only. True attempts live uploads after every gate passes.
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: cliporbit-publish-${{ inputs.campaign_id }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Require repository owner
+        env:
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$ACTOR" = "$OWNER" || { echo "Only the repository owner may publish."; exit 1; }
+
+      - name: Checkout main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install media and publishing dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          python -m pip install --disable-pip-version-check \
+            "PyYAML>=6.0,<7" \
+            "requests>=2.32,<3" \
+            "google-api-python-client>=2.160,<3" \
+            "google-auth>=2.38,<3"
+
+      - name: Validate numeric run ID
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "source_run_id must be numeric"; exit 1; }
+
+      - name: Download the exact review package
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          name: cliporbit-review-package-${{ inputs.source_run_id }}
+          path: review-package
+
+      - name: Validate campaign
+        env:
+          CAMPAIGN_ID: ${{ inputs.campaign_id }}
+        run: python engine/validate_campaign.py
+
+      - name: Preflight or explicit live upload
+        env:
+          CAMPAIGN_ID: ${{ inputs.campaign_id }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          CANDIDATE_IDS: ${{ inputs.candidate_ids }}
+          PLATFORMS: ${{ inputs.platforms }}
+          PUBLISH_LIVE: ${{ inputs.publish_live }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+          FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          ARGS=(--campaign "campaigns/${CAMPAIGN_ID}.yaml" \
+                --eligibility "campaigns/${CAMPAIGN_ID}-eligibility.json" \
+                --approvals "approvals/${CAMPAIGN_ID}.json" \
+                --package review-package \
+                --candidate-ids "$CANDIDATE_IDS" \
+                --source-run-id "$SOURCE_RUN_ID" \
+                --platforms "$PLATFORMS" \
+                --report publish-report.json)
+          if [ "$PUBLISH_LIVE" = "true" ]; then ARGS+=(--publish-live); fi
+          python engine/publish.py "${ARGS[@]}"
+
+      - name: Upload publish report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cliporbit-publish-report-${{ github.run_id }}
+          path: publish-report.json
+          if-no-files-found: ignore
+          retention-days: 30

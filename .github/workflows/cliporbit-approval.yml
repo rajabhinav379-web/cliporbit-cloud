@@ -1,0 +1,92 @@
+name: ClipOrbit Record Approvals
+
+on:
+  workflow_dispatch:
+    inputs:
+      campaign_id:
+        description: Campaign ID
+        required: true
+        default: first-press
+        type: string
+      decisions_json:
+        description: Paste the complete JSON exported by the review dashboard
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: cliporbit-approval-${{ inputs.campaign_id }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require repository owner
+        env:
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$ACTOR" = "$OWNER" || { echo "Only the repository owner may record approvals."; exit 1; }
+
+      - name: Checkout main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Validate dashboard payload and obtain source run ID
+        id: payload
+        env:
+          CAMPAIGN_ID: ${{ inputs.campaign_id }}
+          DECISIONS_JSON: ${{ inputs.decisions_json }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          campaign = os.environ["CAMPAIGN_ID"]
+          if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", campaign):
+              raise SystemExit("Invalid campaign ID")
+          payload = json.loads(os.environ["DECISIONS_JSON"])
+          if payload.get("campaign_id") != campaign:
+              raise SystemExit("Dashboard campaign ID mismatch")
+          run_id = str(payload.get("source_run_id", ""))
+          if not run_id.isdigit():
+              raise SystemExit("Dashboard source run ID must be numeric")
+          Path("/tmp/cliporbit-decisions.json").write_text(json.dumps(payload), encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"source_run_id={run_id}\n")
+          PY
+
+      - name: Download exact review package
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.payload.outputs.source_run_id }}
+          name: cliporbit-review-package-${{ steps.payload.outputs.source_run_id }}
+          path: /tmp/cliporbit-review-package
+
+      - name: Record decisions after provenance checks
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          python -m py_compile engine/record_approvals.py
+          python engine/record_approvals.py \
+            --payload /tmp/cliporbit-decisions.json \
+            --manifest /tmp/cliporbit-review-package/manifest.json \
+            --ref main

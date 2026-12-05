@@ -1,4 +1,3 @@
-
 schema_version: 1
 
 campaign:
@@ -12,16 +11,16 @@ source:
   secret_name: FIRST_PRESS_DROPBOX_URL
   official_folder_only: true
   external_footage_allowed: false
+  root_level_files_only: true
 
 platforms:
   instagram:
     enabled: true
     handle: "@pressonventures"
-
   youtube:
     enabled: true
     handle: "@firstpress-povc"
-
+    channel_id: ""
   tiktok:
     enabled: true
     handle: "@firstpress_povc"
@@ -46,6 +45,9 @@ requirements:
 caption:
   language: en
   client_tags_required: true
+  required_client_tags: []
+  episode_cta_text: ""
+  advertising_disclosure_text: ""
   episode_cta: pending_confirmation
   advertising_disclosure: pending_confirmation
 
@@ -60,11 +62,27 @@ output:
   fps: 30
   video_codec: libx264
   audio_codec: aac
+  minimum_duration_seconds: 30
+  maximum_duration_seconds: 60
 
 storage:
   location: runner_temp
   persistent_video_storage: false
   cleanup_after_processing: true
+
+publishing:
+  enabled: true
+  live_publish_requires_workflow_confirmation: true
+  youtube_privacy_status: unlisted
+  facebook_graph_api_version: ""
+  destinations:
+    youtube:
+      enabled: true
+      publisher_channel_id: ""
+      note: Confirm the creator-owned channel ID before live uploads.
+    facebook:
+      enabled: false
+      note: Facebook is not included in the currently recorded First Press destination terms. Enable only after written permission.
 
 safety:
   automatic_commenting: false

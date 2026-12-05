@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
 import statistics
 import sys
@@ -346,8 +347,9 @@ def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_d
         if len(selected) >= max_candidates:
             break
 
+    campaign_prefix = re.sub(r"[^A-Z0-9]+", "-", args.campaign_id.upper()).strip("-")[:18] or "CAMPAIGN"
     for rank, candidate in enumerate(selected, start=1):
-        candidate["candidate_id"] = f"FP-AUTO-{rank:03d}"
+        candidate["candidate_id"] = f"CO-{campaign_prefix}-{rank:03d}"
         candidate["rank"] = rank
     return selected
 
@@ -359,6 +361,7 @@ def main() -> int:
     parser.add_argument("--min-duration", type=float, default=30.0)
     parser.add_argument("--max-duration", type=float, default=60.0)
     parser.add_argument("--max-candidates", type=int, default=12)
+    parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "first-press"))
     args = parser.parse_args()
 
     if args.min_duration <= 0 or args.max_duration <= args.min_duration:
@@ -380,7 +383,7 @@ def main() -> int:
         return 2
 
     report = {
-        "campaign_id": "first-press",
+        "campaign_id": args.campaign_id,
         "source_file": metadata.get("source_file", transcript_path.name),
         "transcript_model": metadata.get("model", "unknown"),
         "language": metadata.get("language", "unknown"),

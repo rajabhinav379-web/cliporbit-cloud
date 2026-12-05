@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "campaign_id": "first-press",
+  "verified": false,
+  "tier1_audience_percent": null,
+  "engagement_percent": null,
+  "visible_likes": false,
+  "demographics_verified": false,
+  "minimum_post_lifetime_days": 0,
+  "creator_country_eligible": false,
+  "payout_method_verified": false,
+  "kyc_requirements_reviewed": false,
+  "source_and_reuse_terms_reviewed": false,
+  "checked_by": null,
+  "checked_at": null,
+  "notes": "Keep verified=false until current campaign requirements, India eligibility, audience analytics, payout/withdrawal method, KYC and source reuse terms have been reviewed."
+}

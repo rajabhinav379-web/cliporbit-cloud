@@ -1,7 +1,28 @@
-name: ClipOrbit First Press Download Test
+name: ClipOrbit Campaign Processing and Review
 
 on:
   workflow_dispatch:
+    inputs:
+      campaign_id:
+        description: Campaign configuration ID
+        required: true
+        default: first-press
+        type: string
+      episode_filename:
+        description: Exact root-level video filename inside the authorized Dropbox folder
+        required: true
+        default: Lauren Episode.mp4
+        type: string
+      dropbox_secret_name:
+        description: Repository secret name containing this campaign's authorized Dropbox folder URL
+        required: true
+        default: FIRST_PRESS_DROPBOX_URL
+        type: string
+      max_candidates:
+        description: Maximum candidates to render (1-12)
+        required: true
+        default: 12
+        type: number
 
 permissions:
   contents: read
@@ -10,9 +31,21 @@ jobs:
   download:
     name: Download, Inspect, Transcribe and Detect Moments
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
+    env:
+      CAMPAIGN_ID: ${{ inputs.campaign_id }}
+      EPISODE_FILENAME: ${{ inputs.episode_filename }}
+      MAX_CANDIDATES: ${{ inputs.max_candidates }}
 
     steps:
+      - name: Require repository owner before accessing Dropbox secrets
+        env:
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$ACTOR" = "$OWNER" || { echo "Only the repository owner may run source processing."; exit 1; }
+
       # Check out the repository so engine/detect_moments.py is available.
       - name: Checkout ClipOrbit repository
         uses: actions/checkout@v7
@@ -25,6 +58,34 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install campaign validation dependency
+        env:
+          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name }}
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
+          python engine/validate_campaign.py
+          python -m py_compile engine/detect_moments.py engine/render_candidates.py engine/build_review_dashboard.py
+          python - <<'PY'
+          import os
+          import yaml
+          from pathlib import Path
+          config = yaml.safe_load(Path(f"campaigns/{os.environ['CAMPAIGN_ID']}.yaml").read_text())
+          expected = config.get("source", {}).get("secret_name")
+          supplied = os.environ.get("DROPBOX_SECRET_NAME", "")
+          if expected != supplied:
+              raise SystemExit(f"Secret name mismatch: config expects {expected!r}, supplied {supplied!r}")
+          print("Campaign Dropbox secret name matches configuration.")
+          output = config.get("output", {})
+          minimum = float(output.get("minimum_duration_seconds", 30))
+          maximum = float(output.get("maximum_duration_seconds", 60))
+          if not (3 <= minimum <= maximum <= 180):
+              raise SystemExit("Campaign duration settings must satisfy 3 <= minimum <= maximum <= 180")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"MIN_CLIP_DURATION={minimum:g}\n")
+              env.write(f"MAX_CLIP_DURATION={maximum:g}\n")
+          PY
+
       # =========================================
       # STEP 1: DOWNLOAD LAUREN EPISODE
       # =========================================
@@ -33,7 +94,8 @@ jobs:
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
           DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
-          DROPBOX_URL: ${{ secrets.FIRST_PRESS_DROPBOX_URL }}
+          DROPBOX_URL: ${{ secrets[inputs.dropbox_secret_name] }}
+          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -53,8 +115,10 @@ jobs:
           APP_SECRET = os.environ.get("DROPBOX_APP_SECRET", "").strip()
           SHARED_URL = os.environ.get("DROPBOX_URL", "").strip()
 
-          FILENAME = "Lauren Episode.mp4"
+          FILENAME = os.environ.get("EPISODE_FILENAME", "Lauren Episode.mp4").strip()
           MAX_BYTES = 1_200_000_000
+          if not FILENAME or Path(FILENAME).name != FILENAME or FILENAME in {".", ".."}:
+              sys.exit("ERROR: episode_filename must be a plain filename, not a path.")
 
           WORK_DIR = Path("/tmp/cliporbit")
           WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -130,7 +194,7 @@ jobs:
           print("Step 2: Requesting Lauren episode...")
           api_arguments = {
               "url": SHARED_URL,
-              "path": "/Lauren Episode.mp4"
+              "path": "/" + FILENAME
           }
 
           download_request = Request(
@@ -225,7 +289,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          VIDEO="/tmp/cliporbit/Lauren Episode.mp4"
+          VIDEO="/tmp/cliporbit/${EPISODE_FILENAME}"
           REPORT="/tmp/cliporbit/video-metadata.json"
 
           if [ ! -s "$VIDEO" ]; then
@@ -509,7 +573,7 @@ jobs:
           )
 
           full_transcript = {
-              "source_file": "Lauren Episode.mp4",
+              "source_file": os.environ.get("EPISODE_FILENAME", "Lauren Episode.mp4"),
               "model": MODEL_SIZE,
               "device": "cpu",
               "compute_type": "int8",
@@ -593,9 +657,10 @@ jobs:
           python "$DETECTOR" \
             --transcript "$TRANSCRIPT" \
             --output-dir "$OUTPUT_DIR" \
-            --min-duration 30 \
-            --max-duration 60 \
-            --max-candidates 12
+            --campaign-id "$CAMPAIGN_ID" \
+            --min-duration "$MIN_CLIP_DURATION" \
+            --max-duration "$MAX_CLIP_DURATION" \
+            --max-candidates "$MAX_CANDIDATES"
 
           test -s "$OUTPUT_DIR/detected-moments.json"
           test -s "$OUTPUT_DIR/detected-moments.csv"
@@ -609,305 +674,74 @@ jobs:
       - name: Upload transcription and candidate results
         uses: actions/upload-artifact@v7
         with:
-          name: lauren-episode-analysis-${{ github.run_number }}
+          name: cliporbit-analysis-${{ github.run_id }}
           path: /tmp/cliporbit/transcript/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
          
       # =========================================
-      # STEP 8: CREATE CAPTIONED VERTICAL PREVIEWS IN ONE ENCODE PASS
+      # STEP 8: RENDER EVERY DETECTED CANDIDATE + BUILD REVIEW DASHBOARD
       # =========================================
 
-      - name: Create fast, permanently captioned vertical previews
-        shell: bash
+      - name: Install caption fonts
         run: |
-          set -euo pipefail
-
-          ROOT="/tmp/cliporbit"
-          VIDEO="$ROOT/Lauren Episode.mp4"
-          TRANSCRIPT="$ROOT/transcript/transcript.json"
-          OUT="$ROOT/captioned-previews"
-
-          mkdir -p "$OUT"
-
-          test -s "$VIDEO" || { echo "ERROR: Source video missing."; exit 1; }
-          test -s "$TRANSCRIPT" || { echo "ERROR: Whisper transcript JSON missing."; exit 1; }
-          command -v ffmpeg >/dev/null 2>&1 || { echo "ERROR: FFmpeg is not installed."; exit 1; }
-          command -v ffprobe >/dev/null 2>&1 || { echo "ERROR: FFprobe is not installed."; exit 1; }
-
-          # FFmpeg's subtitles filter needs libass support and an installed font.
-          if ! ffmpeg -hide_banner -filters 2>&1 | grep -qE '[[:space:]]subtitles[[:space:]]'; then
-            echo "ERROR: This FFmpeg build does not include the subtitles filter."
-            exit 1
-          fi
-
+          sudo apt-get update -y
           sudo apt-get install -y fontconfig fonts-dejavu-core
           fc-cache -f >/dev/null
           fc-match "DejaVu Sans" >/dev/null
 
-          echo "=== CLIPORBIT ONE-PASS PREVIEW GENERATION ==="
-          echo "Rendering final vertical videos with subtitles in one encode per clip."
+      - name: Render all candidates with sentence-aware captions
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$MAX_CANDIDATES" =~ ^[0-9]+$ ]] || [ "$MAX_CANDIDATES" -lt 1 ] || [ "$MAX_CANDIDATES" -gt 12 ]; then
+            echo "ERROR: max_candidates must be between 1 and 12."
+            exit 1
+          fi
+          ROOT="/tmp/cliporbit"
+          VIDEO="$ROOT/${EPISODE_FILENAME}"
+          TRANSCRIPT="$ROOT/transcript/transcript.json"
+          CANDIDATES="$ROOT/transcript/candidates/detected-moments.json"
+          PACKAGE="$ROOT/review-package"
+          test -s "$VIDEO"
+          test -s "$TRANSCRIPT"
+          test -s "$CANDIDATES"
+          python engine/render_candidates.py \
+            --video "$VIDEO" \
+            --transcript "$TRANSCRIPT" \
+            --candidates "$CANDIDATES" \
+            --output-dir "$PACKAGE" \
+            --campaign-id "$CAMPAIGN_ID" \
+            --width 1080 --height 1920 --fps 30 \
+            --max-candidates "$MAX_CANDIDATES" \
+            --min-duration "$MIN_CLIP_DURATION" \
+            --max-duration "$MAX_CLIP_DURATION"
+          cp "$CANDIDATES" "$PACKAGE/candidates.json"
 
-          python - <<'PY'
-          import json
-          import re
-          from pathlib import Path
-
-          ROOT = Path("/tmp/cliporbit")
-          TRANSCRIPT = ROOT / "transcript" / "transcript.json"
-          OUT = ROOT / "captioned-previews"
-          OUT.mkdir(parents=True, exist_ok=True)
-
-          clips = [
-              {
-                  "id": "FP-AUTO-002",
-                  "title": "AI productivity",
-                  "start": 633.16,
-                  "end": 668.56,
-                  "duration": 35.40,
-                  "reason": "Review-only edit boundary refined from transcript."
-              },
-              {
-                  "id": "FP-AUTO-007",
-                  "title": "Employees building their own tools",
-                  "start": 481.64,
-                  "end": 537.90,
-                  "duration": 56.26,
-                  "reason": "Review-only edit boundary refined from transcript."
-              }
-          ]
-
-          data = json.loads(TRANSCRIPT.read_text(encoding="utf-8"))
-          segments = data.get("segments", [])
-          words = []
-          for segment in segments:
-              for word in segment.get("words") or []:
-                  text = str(word.get("text", "")).strip()
-                  try:
-                      start = float(word["start"])
-                      end = float(word["end"])
-                  except (KeyError, TypeError, ValueError):
-                      continue
-                  if text and end > start:
-                      words.append({"text": text, "start": start, "end": end})
-
-          if not words:
-              raise SystemExit("ERROR: Transcript contains no word-level timestamps; refusing to create misleading captions.")
-
-          words.sort(key=lambda item: (item["start"], item["end"]))
-
-          def srt_time(seconds):
-              milliseconds = max(0, round(seconds * 1000))
-              hours, milliseconds = divmod(milliseconds, 3_600_000)
-              minutes, milliseconds = divmod(milliseconds, 60_000)
-              seconds_part, milliseconds = divmod(milliseconds, 1000)
-              return f"{hours:02}:{minutes:02}:{seconds_part:02},{milliseconds:03}"
-
-          def wrap_two_lines(tokens, width=34):
-              lines = []
-              current = ""
-              for token in tokens:
-                  candidate = token if not current else current + " " + token
-                  if len(candidate) <= width:
-                      current = candidate
-                  else:
-                      if current:
-                          lines.append(current)
-                      current = token
-              if current:
-                  lines.append(current)
-              if len(lines) > 2:
-                  return None
-              return "\n".join(lines)
-
-          def make_caption_cues(clip):
-              clip_start = clip["start"]
-              clip_end = clip["end"]
-              selected = []
-              for word in words:
-                  if word["end"] <= clip_start or word["start"] >= clip_end:
-                      continue
-                  selected.append({
-                      "text": word["text"],
-                      "start": max(word["start"], clip_start) - clip_start,
-                      "end": min(word["end"], clip_end) - clip_start,
-                  })
-
-              if not selected:
-                  raise SystemExit(f"ERROR: No word timestamps found in {clip['id']}.")
-
-              cues = []
-              current = []
-
-              def flush():
-                  nonlocal current
-                  if not current:
-                      return
-                  text = wrap_two_lines([item["text"] for item in current])
-                  if text is None:
-                      # Split defensively rather than allowing a three-line caption.
-                      midpoint = max(1, len(current) // 2)
-                      first, second = current[:midpoint], current[midpoint:]
-                      for group in (first, second):
-                          if group:
-                              rendered = wrap_two_lines([item["text"] for item in group])
-                              cues.append((group[0]["start"], group[-1]["end"], rendered or " ".join(x["text"] for x in group)))
-                  else:
-                      cues.append((current[0]["start"], current[-1]["end"], text))
-                  current = []
-
-              for item in selected:
-                  if current:
-                      previous = current[-1]
-                      proposed = [x["text"] for x in current] + [item["text"]]
-                      proposed_text = wrap_two_lines(proposed)
-                      gap = item["start"] - previous["end"]
-                      elapsed = item["end"] - current[0]["start"]
-                      punctuation = bool(re.search(r"[.!?…][\"')\]]?$", previous["text"]))
-                      if (
-                          gap > 0.45
-                          or len(current) >= 6
-                          or elapsed > 2.35
-                          or proposed_text is None
-                          or (punctuation and len(current) >= 3)
-                      ):
-                          flush()
-                  current.append(item)
-              flush()
-
-              output = []
-              for index, (start, end, text) in enumerate(cues, 1):
-                  if end <= start:
-                      continue
-                  output.append(
-                      f"{index}\n{srt_time(start)} --> {srt_time(end)}\n{text}"
-                  )
-              if not output:
-                  raise SystemExit(f"ERROR: Generated no caption cues for {clip['id']}.")
-              target = OUT / f"{clip['id']}.srt"
-              target.write_text("\n\n".join(output) + "\n", encoding="utf-8")
-              print(f"{clip['id']}: generated {len(output)} word-timed caption cues")
-
-          for clip in clips:
-              make_caption_cues(clip)
-
-          manifest = {
-              "source_file": "Lauren Episode.mp4",
-              "status": "HUMAN_REVIEW_REQUIRED",
-              "video_format": "1080x1920 vertical canvas; low-resolution blurred background; original video fitted in foreground",
-              "caption_rendering": "permanently_burned_into_video_in_same_encode_pass",
-              "subtitle_style": {
-                  "font": "DejaVu Sans Bold",
-                  "font_size": 9,
-                  "margin_v": 36,
-                  "color": "white",
-                  "outline": "black",
-                  "maximum_lines": 2,
-                  "position": "lower_safe_area"
-              },
-              "clips": clips
-          }
-          (OUT / "preview-manifest.json").write_text(
-              json.dumps(manifest, indent=2), encoding="utf-8"
-          )
-          PY
-
-          render_clip() {
-            local ID="$1"
-            local START="$2"
-            local DURATION="$3"
-            local SUBTITLE="$OUT/$ID.srt"
-            local DEST="$OUT/$ID.mp4"
-            local START_TIME
-            local END_TIME
-
-            START_TIME="$(date +%s)"
-            test -s "$SUBTITLE" || { echo "ERROR: Subtitle file missing for $ID."; return 1; }
-
-            echo "Rendering $ID with fast input seeking and one video encode..."
-
-            # Seek before -i; downscale the blurred background before blur/upscale;
-            # render captions in this same filter graph and encode only once.
-            local FILTER
-            FILTER="[0:v:0]split=2[bgsrc][fgsrc];[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=270:480,boxblur=8:2,scale=1080:1920:flags=bilinear[bg];[fgsrc]scale=1080:1920:force_original_aspect_ratio=decrease:flags=fast_bilinear[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,subtitles=filename='$SUBTITLE':force_style='FontName=DejaVu Sans,FontSize=9,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=36'[v]"
-
-            ffmpeg -nostdin -hide_banner -loglevel error -y \
-              -ss "$START" \
-              -i "$VIDEO" \
-              -t "$DURATION" \
-              -filter_complex "$FILTER" \
-              -map "[v]" \
-              -map "0:a:0?" \
-              -r 30 \
-              -c:v libx264 \
-              -preset ultrafast \
-              -crf 23 \
-              -threads 2 \
-              -pix_fmt yuv420p \
-              -c:a aac \
-              -b:a 160k \
-              -movflags +faststart \
-              "$DEST"
-
-            test -s "$DEST"
-
-            local INFO
-            INFO="$(ffprobe -v error \
-              -show_entries stream=codec_type,width,height,codec_name \
-              -of compact=p=0:nk=0 "$DEST")"
-            echo "$INFO"
-            echo "$INFO" | grep -q 'width=1080'
-            echo "$INFO" | grep -q 'height=1920'
-            echo "$INFO" | grep -q 'codec_type=audio'
-
-            # Extract a proof frame at the midpoint of the first caption cue.
-            local PROOF_TIME
-            PROOF_TIME="$(python - "$SUBTITLE" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-          path = Path(sys.argv[1])
-          line = next((x for x in path.read_text(encoding="utf-8").splitlines() if "-->" in x), None)
-          if line is None:
-              raise SystemExit("No subtitle cue available for proof frame.")
-          left, right = [part.strip() for part in line.split("-->", 1)]
-          def seconds(value):
-              h, m, rest = value.replace(",", ".").split(":")
-              sec, millis = rest.split(".")
-              return int(h) * 3600 + int(m) * 60 + int(sec) + int(millis) / 1000
-          print(f"{(seconds(left) + seconds(right)) / 2:.3f}")
-          PY
-          )"
-
-            ffmpeg -nostdin -hide_banner -loglevel error -y \
-              -ss "$PROOF_TIME" -i "$DEST" -frames:v 1 -update 1 -q:v 2 \
-              "$OUT/$ID-proof.jpg"
-
-            END_TIME="$(date +%s)"
-            echo "$ID render seconds: $((END_TIME - START_TIME))"
-            echo "$ID: ONE-PASS VIDEO AND SUBTITLE VALIDATION PASSED"
-          }
-
-          render_clip "FP-AUTO-002" "633.16" "35.40"
-          render_clip "FP-AUTO-007" "481.64" "56.26"
-
-          echo "=== FINAL CAPTIONED PREVIEW VALIDATION ==="
-          test -s "$OUT/FP-AUTO-002.mp4"
-          test -s "$OUT/FP-AUTO-007.mp4"
-          test -s "$OUT/FP-AUTO-002.srt"
-          test -s "$OUT/FP-AUTO-007.srt"
-          test -s "$OUT/FP-AUTO-002-proof.jpg"
-          test -s "$OUT/FP-AUTO-007-proof.jpg"
-          echo "ONE-PASS CAPTIONED PREVIEW GENERATION PASSED"
+      - name: Build offline review dashboard
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          python engine/build_review_dashboard.py \
+            --package-dir /tmp/cliporbit/review-package \
+            --campaign-id "$CAMPAIGN_ID" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --repository "$GITHUB_REPOSITORY"
+          test -s /tmp/cliporbit/review-package/index.html
+          test -s /tmp/cliporbit/review-package/manifest.json
 
       # =========================================
-      # STEP 9: UPLOAD FINAL CAPTIONED PREVIEWS ONLY
+      # STEP 9: PUBLISH A TEMPORARY REVIEW PACKAGE (NO PUBLIC POSTING)
       # =========================================
 
-      - name: Upload final captioned video previews
+      - name: Upload complete review package
         uses: actions/upload-artifact@v7
         with:
-          name: lauren-episode-captioned-previews-${{ github.run_number }}
-          path: /tmp/cliporbit/captioned-previews/
+          name: cliporbit-review-package-${{ github.run_id }}
+          path: /tmp/cliporbit/review-package/
           if-no-files-found: error
           retention-days: 14

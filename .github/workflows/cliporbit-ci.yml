@@ -1,0 +1,46 @@
+name: ClipOrbit CI
+
+on:
+  push:
+    branches:
+      - main
+      - "build/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install validation and media dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+          python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
+
+      - name: Compile Python modules
+        run: python -m py_compile engine/*.py
+
+      - name: Run unit and synthetic media integration tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Validate First Press configuration
+        env:
+          CAMPAIGN_ID: first-press
+        run: python engine/validate_campaign.py
