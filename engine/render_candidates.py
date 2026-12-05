@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Render all detector candidates into a review-only vertical package."""
+from __future__ import annotations
+import argparse, json, math, re, shutil, subprocess, sys, os
+from pathlib import Path
+
+TERM = re.compile(r"[.!?][\"')\]]*$")
+
+def cmd(args):
+    return subprocess.run(args, check=True, text=True, capture_output=True).stdout.strip()
+
+def words_from(data):
+    out=[]
+    for seg in data.get("segments", []):
+        for w in seg.get("words") or []:
+            t=str(w.get("text","")).strip()
+            try: a,b=float(w["start"]),float(w["end"])
+            except (KeyError,TypeError,ValueError): continue
+            if t and math.isfinite(a) and math.isfinite(b) and b>a: out.append({"text":t,"start":a,"end":b})
+    return sorted(out,key=lambda x:(x["start"],x["end"]))
+
+def bounds(c, words, duration):
+    start=max(0.0,float(c["start_seconds"])); end=min(duration,float(c["end_seconds"])); notes=[]
+    if end<=start: raise ValueError("invalid candidate boundaries")
+    i=next((i for i,w in enumerate(words) if w["end"]>=start),None)
+    if i is None: return start,end,["No word alignment at opening"]
+    for j in range(i-1,-1,-1):
+        if words[j]["start"] < max(0,start-7): break
+        if TERM.search(words[j]["text"]):
+            candidate=words[j+1]["start"]
+            if 30 <= end-candidate <= 60:
+                start=candidate; notes.append("Opening aligned after preceding sentence boundary")
+            break
+    endings=[w for w in words if end-1<=w["end"]<=min(duration,end+4) and TERM.search(w["text"])]
+    if endings and 30<=endings[0]["end"]-start<=60 and abs(endings[0]["end"]-end)>.05:
+        end=endings[0]["end"]; notes.append("Ending aligned to nearby sentence punctuation")
+    if not any(TERM.search(w["text"]) for w in words if end-1<=w["end"]<=end+.1):
+        notes.append("No terminal punctuation detected at clip end; listen before approval")
+    if i>0 and not TERM.search(words[i-1]["text"]):
+        notes.append("Opening may begin mid-sentence; listen before approval")
+    if not 30<=end-start<=60: notes.append("Original duration boundary retained; verify campaign limit")
+    return round(start,3),round(end,3),notes
+
+def make_cues(words,start,end):
+    selected=[w for w in words if w["start"]>=start-.05 and w["end"]<=end+.15]
+    cues=[]; group=[]; lines=["",""]
+    def flush():
+        if group:
+            cues.append({"start":max(0,group[0]["start"]-start),"end":min(end-start,group[-1]["end"]-start+.12),
+                         "text":"\n".join(x for x in lines if x)})
+    for w in selected:
+        tok=w["text"]; i=0 if not lines[0] or len((lines[0]+" "+tok).strip())<=28 else 1
+        if len(group)>=6 or (lines[i] and len((lines[i]+" "+tok).strip())>28):
+            flush(); group.clear(); lines=["",""]; i=0
+        lines[i]=(lines[i]+" "+tok).strip(); group.append(w)
+        if tok.endswith((".", "?", "!")): flush(); group.clear(); lines=["",""]
+    flush()
+    return [x for x in cues if x["end"]>x["start"] and x["text"].strip()]
+
+def stamp(t,vtt=False):
+    ms=max(0,round(t*1000)); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
+    return f"{h:02}:{m:02}:{s:02}{'.' if vtt else ','}{ms:03}"
+
+def write_subs(cues,srt,vtt):
+    srt.write_text("\n\n".join(f"{i}\n{stamp(c['start'])} --> {stamp(c['end'])}\n{c['text']}" for i,c in enumerate(cues,1))+"\n",encoding="utf-8")
+    vtt.write_text("WEBVTT\n\n"+"\n\n".join(f"{stamp(c['start'],True)} --> {stamp(c['end'],True)}\n{c['text']}" for c in cues)+"\n",encoding="utf-8")
+
+def probe(path):
+    return json.loads(cmd(["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type,width,height","-of","json",str(path)]))
+
+def render(video,c,words,out,source_duration,width,height,fps):
+    cid=str(c["candidate_id"])
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{2,40}",cid): raise ValueError("unsafe candidate ID")
+    start,end,notes=bounds(c,words,source_duration); dur=end-start
+    if not 30<=dur<=60: raise ValueError(f"candidate duration {dur:.2f}s outside 30-60s")
+    for d in ("videos","subtitles","posters"): (out/d).mkdir(parents=True,exist_ok=True)
+    mp4=out/"videos"/f"{cid}.mp4"; srt=out/"subtitles"/f"{cid}.srt"; vtt=out/"subtitles"/f"{cid}.vtt"; jpg=out/"posters"/f"{cid}.jpg"
+    cues=make_cues(words,start,end)
+    if not cues: raise ValueError("no word-level caption cues")
+    write_subs(cues,srt,vtt)
+    filt=(f"[0:v]split=2[b][f];[b]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=8:2,scale={width}:{height}[bg];"
+          f"[f]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps},"
+          f"subtitles=filename='{srt.as_posix()}':force_style='FontName=DejaVu Sans,FontSize=54,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=70'[v]")
+    cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",str(video),"-t",str(dur),
+         "-filter_complex",filt,"-map","[v]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","24","-pix_fmt","yuv420p",
+         "-r",str(fps),"-c:a","aac","-b:a","112k","-movflags","+faststart",str(mp4)])
+    if not mp4.is_file() or mp4.stat().st_size<50000: raise RuntimeError("FFmpeg output missing or unexpectedly small")
+    meta=probe(mp4); v=next((x for x in meta.get("streams",[]) if x.get("codec_type")=="video"),{})
+    a=next((x for x in meta.get("streams",[]) if x.get("codec_type")=="audio"),None)
+    actual=float(meta.get("format",{}).get("duration",0) or 0)
+    if (v.get("width"),v.get("height"))!=(width,height) or not a or not 30<=actual<=60: raise RuntimeError("rendered video failed stream/duration validation")
+    cue=cues[0]; t=max(.1,min(actual-.1,(cue["start"]+cue["end"])/2))
+    cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(t),"-i",str(mp4),"-frames:v","1",str(jpg)])
+    return {"candidate_id":cid,"rank":c.get("rank"),"title":c.get("title") or c.get("primary_topic") or cid,
+        "hook_idea":c.get("hook_idea") or c.get("neutral_hook_idea",""),"primary_topic":c.get("primary_topic",""),
+        "score":c.get("score"),"start_seconds":start,"end_seconds":end,"duration_seconds":round(actual,2),
+        "transcript_excerpt":c.get("transcript_excerpt",""),"boundary_review_notes":notes,"caption_count":len(cues),
+        "video_path":f"videos/{cid}.mp4","subtitle_path":f"subtitles/{cid}.srt","webvtt_path":f"subtitles/{cid}.vtt",
+        "poster_path":f"posters/{cid}.jpg","video_bytes":mp4.stat().st_size,"render_status":"passed","human_review_required":True}
+
+def main():
+    p=argparse.ArgumentParser()
+    for arg in ("video","transcript","candidates","output-dir"): p.add_argument("--"+arg,required=True,type=Path)
+    p.add_argument("--campaign-id",default=os.getenv("CAMPAIGN_ID","first-press")); p.add_argument("--width",type=int,default=1080)
+    p.add_argument("--height",type=int,default=1920); p.add_argument("--fps",type=int,default=30); p.add_argument("--max-candidates",type=int,default=12)
+    a=p.parse_args()
+    for exe in ("ffmpeg","ffprobe"):
+        if not shutil.which(exe): p.error(f"{exe} required")
+    for f in (a.video,a.transcript,a.candidates):
+        if not f.is_file() or not f.stat().st_size: p.error(f"missing or empty input: {f}")
+    if not 1<=a.max_candidates<=12: p.error("max-candidates must be 1-12")
+    tr=json.loads(a.transcript.read_text()); report=json.loads(a.candidates.read_text()); words=words_from(tr)
+    if not words: p.error("transcript has no word-level timestamps")
+    meta=probe(a.video); duration=float(meta.get("format",{}).get("duration",0) or 0)
+    if not duration: p.error("unable to read source duration")
+    clips=[]; errors=[]; candidates=report.get("candidates",[])[:a.max_candidates]; a.output_dir.mkdir(parents=True,exist_ok=True)
+    for c in candidates:
+        try:
+            item=render(a.video,c,words,a.output_dir,duration,a.width,a.height,a.fps); clips.append(item)
+            print(f"RENDERED {item['candidate_id']} | {item['duration_seconds']}s | {item['video_bytes']:,} bytes")
+        except Exception as e:
+            errors.append({"candidate_id":c.get("candidate_id"),"error":str(e)}); print(f"RENDER ERROR {c.get('candidate_id')}: {e}",file=sys.stderr)
+    manifest={"schema_version":1,"campaign_id":a.campaign_id,"source_run_id":os.getenv("GITHUB_RUN_ID",""),
+        "source_file":a.video.name,"source_duration_seconds":duration,"output":{"width":a.width,"height":a.height,"fps":a.fps},
+        "candidate_count":len(candidates),"rendered_count":len(clips),"failed_count":len(errors),
+        "status":"HUMAN_REVIEW_REQUIRED","automatic_publishing":False,"clips":clips,"errors":errors}
+    (a.output_dir/"manifest.json").write_text(json.dumps(manifest,indent=2))
+    print(f"RENDER SUMMARY: {len(clips)}/{len(candidates)} clips rendered; errors={len(errors)}")
+    return 0 if clips else 2
+if __name__=="__main__": raise SystemExit(main())
