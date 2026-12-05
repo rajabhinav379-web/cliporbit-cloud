@@ -140,6 +140,12 @@ def main():
       issues=[]; destinations=campaign.get("publishing",{}).get("destinations",{})
       for plat in platforms:
         if destinations.get(plat,{}).get("enabled") is not True:issues.append(f"{plat} is disabled or unauthorized in this campaign")
+        if a.publish_live and plat=="youtube":
+          for key in ("YOUTUBE_CLIENT_ID","YOUTUBE_CLIENT_SECRET","YOUTUBE_REFRESH_TOKEN"):
+            if not os.getenv(key): issues.append(f"Missing live credential: {key}")
+        if a.publish_live and plat=="facebook":
+          for key in ("FACEBOOK_PAGE_ID","FACEBOOK_PAGE_ACCESS_TOKEN"):
+            if not os.getenv(key): issues.append(f"Missing live credential: {key}")
       clips={x.get("candidate_id"):x for x in manifest.get("clips",[])}; ledger_approvals=approvals.get("decisions",{}); selected=[]
       for item in ids:
         clip=clips.get(item)
