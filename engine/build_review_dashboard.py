@@ -44,9 +44,9 @@ def main():
     button[data-choice=rejected],button[data-choice=revision_requested]{background:#445369}output{display:block;margin:10px 0;color:#9fc7ff}
     .warn,.errors{color:#f1bd7b}.errors{padding:20px 4vw;border:1px solid #936344}.errors li{margin:8px}
     a{color:#9fcaff}details{color:#becadb}textarea{font:inherit}</style></head><body>
-    <header><h1>ClipOrbit Studio · Human Review</h1><p>Campaign: CAMPAIGN · Run: RUN · <a href="SOURCE">Processing logs</a></p>
+    <header><h1>ClipOrbit Studio · Human Review</h1><p>Campaign: __CLIPORBIT_CAMPAIGN_ID__ · Run: __CLIPORBIT___CLIPORBIT_SOURCE_URL___RUN_ID__ · <a href="__CLIPORBIT_SOURCE_URL__">Processing logs</a></p>
     <p>Watch every clip before deciding. Review does not publish anything.</p><button id="export">Export decisions JSON</button><button id="clear">Clear decisions</button></header>
-    FAILURES<div class="grid">CARDS</div>
+    __CLIPORBIT_FAILURES__<div class="grid">__CLIPORBIT_CARDS__</div>
     <footer><h2>Next steps</h2><p>Export decisions JSON. In GitHub Actions, run <b>ClipOrbit Record Approvals</b> with the campaign ID and full JSON. Only then run <b>ClipOrbit Publish Approved Clips</b>. Keep publish_live=false for preflight. An approved review is not campaign submission acceptance.</p>
     <textarea id="json" readonly placeholder="The export JSON appears here."></textarea><p class="muted">Offline dashboard. Keep videos, subtitles and posters folders beside this HTML file.</p></footer>
     <script>
@@ -56,13 +56,13 @@ def main():
       state.set(x.candidate_id,x);let o=card.querySelector('output');o.textContent=x.decision.replaceAll('_',' ');o.style.color=x.decision==='approved'?'#7fe3a5':x.decision==='rejected'?'#ff9b9b':'#f1c77a';
     }));
     document.querySelector('#export').onclick=()=>{
-      let data={campaign_id:'CAMPAIGN',source_run_id:'RUN',decisions:[...state.values()]};
+      let data={campaign_id:'__CLIPORBIT_CAMPAIGN_ID__',source_run_id:'__CLIPORBIT___CLIPORBIT_SOURCE_URL___RUN_ID__',decisions:[...state.values()]};
       let pretty=JSON.stringify(data,null,2);document.querySelector('#json').value=pretty;
       let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([pretty],{type:'application/json'}));a.download='cliporbit-review-decisions.json';a.click();URL.revokeObjectURL(a.href);
     };
     document.querySelector('#clear').onclick=()=>{state.clear();document.querySelectorAll('output').forEach(o=>o.textContent='Not reviewed');document.querySelector('#json').value=''};
     </script></body></html>"""
-    page=page.replace("CAMPAIGN",html.escape(a.campaign_id)).replace("RUN",html.escape(a.run_id)).replace("SOURCE",source or "#").replace("CARDS","\n".join(cards)).replace("FAILURES",error_html)
+    page=page.replace("__CLIPORBIT_CAMPAIGN_ID__",html.escape(a.campaign_id)).replace("__CLIPORBIT___CLIPORBIT_SOURCE_URL___RUN_ID__",html.escape(a.run_id)).replace("__CLIPORBIT_SOURCE_URL__",source or "#").replace("__CLIPORBIT_CARDS__","\n".join(cards)).replace("__CLIPORBIT_FAILURES__",error_html)
     (root/"index.html").write_text(page)
     (root/"REVIEW-INSTRUCTIONS.txt").write_text("Open index.html; watch every clip; choose Approve/Reject/Request changes; export JSON; run ClipOrbit Record Approvals. This does not publish. Keep the folder structure intact.\n")
     print(f"Dashboard created for {len(cards)} clips; failures={len(errs)}")
