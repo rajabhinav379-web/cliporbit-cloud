@@ -38,6 +38,14 @@ jobs:
       MAX_CANDIDATES: \${{ inputs.max_candidates }}
 
     steps:
+      - name: Require repository owner before accessing Dropbox secrets
+        env:
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          test "$ACTOR" = "$OWNER" || { echo "Only the repository owner may run source processing."; exit 1; }
+
       # Check out the repository so engine/detect_moments.py is available.
       - name: Checkout ClipOrbit repository
         uses: actions/checkout@v7
