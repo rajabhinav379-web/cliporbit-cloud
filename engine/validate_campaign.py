@@ -55,7 +55,7 @@ def main():
     require(out.get("width") == 1080 and out.get("height") == 1920, "Output must be 1080x1920")
     minimum = out.get("minimum_duration_seconds", 30)
     maximum = out.get("maximum_duration_seconds", 60)
-    require(is_number(minimum) and is_number(maximum) and 30 <= minimum <= maximum <= 60, "Invalid clip duration limits")
+    require(is_number(minimum) and is_number(maximum) and 3 <= minimum <= maximum <= 180, "Invalid clip duration limits")
     require(storage.get("persistent_video_storage") is False and storage.get("cleanup_after_processing") is True, "Temporary runner storage and cleanup must remain enabled")
     require(safety.get("automatic_publishing") is False and safety.get("automatic_commenting") is False and safety.get("human_approval_required") is True, "Publishing/commenting must remain manual")
     require(pub.get("enabled") is True and pub.get("live_publish_requires_workflow_confirmation") is True, "Publishing must stay approval-gated")
