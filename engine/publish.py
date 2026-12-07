@@ -97,7 +97,7 @@ def upload_youtube(path,title,description,campaign):
     expected=str(campaign.get("publishing",{}).get("destinations",{}).get("youtube",{}).get("publisher_channel_id",""))
     if len(channel)!=1 or not expected or channel[0].get("id")!=expected:
       raise RuntimeError("YouTube OAuth account does not match configured campaign channel ID")
-    privacy=str(campaign.get("publishing",{}).get("youtube_privacy_status","unlisted"))
+    privacy=str(campaign.get("publishing",{}).get("youtube_privacy_status","public"))
     if privacy not in {"private","unlisted","public"}:raise ValueError("Invalid YouTube privacy status")
     body={"snippet":{"title":title,"description":description,"categoryId":"22"},"status":{"privacyStatus":privacy}}
     media=MediaFileUpload(str(path),mimetype="video/mp4",resumable=True,chunksize=8*1024*1024)

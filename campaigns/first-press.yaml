@@ -73,7 +73,7 @@ storage:
 publishing:
   enabled: true
   live_publish_requires_workflow_confirmation: true
-  youtube_privacy_status: unlisted
+  youtube_privacy_status: public
   facebook_graph_api_version: ""
   destinations:
     youtube:
