@@ -45,15 +45,15 @@ requirements:
 caption:
   language: en
   client_tags_required: true
-  required_client_tags: []
-  episode_cta_text: ""
-  advertising_disclosure_text: ""
-  episode_cta: pending_confirmation
-  advertising_disclosure: pending_confirmation
+  required_client_tags: ["@pressonventures", "@firstpress-povc"]
+  episode_cta_text: "Watch the full episode of First Press Podcast."
+  advertising_disclosure_text: "#ad"
+  episode_cta: confirmed
+  advertising_disclosure: confirmed
 
 submission:
   method: whop
-  method_confirmed: false
+  method_confirmed: true
   approval_required: true
 
 output:
