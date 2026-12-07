@@ -1,0 +1,48 @@
+name: ClipOrbit Weekly Analytics
+
+on:
+  schedule:
+    - cron: "30 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  weekly-analytics:
+    name: Fetch Weekly YouTube Analytics
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Check Python syntax
+        run: python -m py_compile engine/send_telegram_review.py engine/weekly_analytics.py
+
+      - name: Run weekly analytics report
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python engine/weekly_analytics.py --output-dir /tmp/cliporbit-analytics
+
+      - name: Upload weekly analytics artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cliporbit-weekly-analytics-${{ github.run_id }}
+          path: /tmp/cliporbit-analytics/
+          if-no-files-found: ignore
+          retention-days: 7
