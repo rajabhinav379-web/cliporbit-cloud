@@ -3,13 +3,20 @@
   "campaign_id": "first-press",
   "uploads": {
     "CO-FIRST-PRESS-003:youtube": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-FIRST-PRESS-003",
       "platform": "youtube",
       "started_at": "2026-12-07T20:09:35.246199+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "47887647111"
+      "source_run_id": "47887647111",
+      "result": {
+        "video_id": "YQa6Z6ox6w8",
+        "url": "https://www.youtube.com/watch?v=YQa6Z6ox6w8",
+        "privacy": "unlisted",
+        "status": "uploaded"
+      },
+      "completed_at": "2026-12-07T20:09:39.059553+00:00"
     }
   },
-  "updated_at": "2026-12-07T20:09:35.246199+00:00"
+  "updated_at": "2026-12-07T20:09:39.059553+00:00"
 }
