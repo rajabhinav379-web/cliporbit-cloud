@@ -294,6 +294,103 @@ def send_clip(
     return f"sendMessage ({'; '.join(fallback_reasons)})"
 
 
+def send_package_to_telegram(
+    package_dir: Path,
+    *,
+    campaign_id: str = "",
+    run_id: str = "",
+    candidate_ids: list[str] | None = None,
+    max_clips: int = 0,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Deliver rendered package clips to Telegram for human review only."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    secrets = [s for s in (token, chat_id) if s]
+
+    if not dry_run and (not token or not chat_id):
+        print(
+            "Telegram review delivery skipped: TELEGRAM_BOT_TOKEN or "
+            "TELEGRAM_CHAT_ID is not set."
+        )
+        return {"status": "skipped", "sent": 0, "failed": 0, "total": 0}
+
+    if not package_dir.is_dir():
+        raise ValueError(f"Package directory not found: {package_dir}")
+
+    manifest, clips = load_package_clips(package_dir)
+    resolved_campaign = campaign_id.strip() or str(manifest.get("campaign_id") or "unknown")
+    resolved_run = run_id.strip() or str(manifest.get("source_run_id") or os.getenv("GITHUB_RUN_ID", ""))
+    run_url = str(manifest.get("source_run_url") or "").strip()
+
+    if candidate_ids:
+        wanted = set(candidate_ids)
+        clips = [c for c in clips if str(c.get("candidate_id", "")) in wanted]
+
+    if max_clips > 0:
+        clips = clips[:max_clips]
+
+    if not clips:
+        print("No rendered clips found in package; nothing to send.")
+        return {"status": "empty", "sent": 0, "failed": 0, "total": 0}
+
+    summary_lines = [
+        f"ClipOrbit Review Package: {resolved_campaign}",
+        f"Rendered clips: {len(clips)} | Render errors: {manifest.get('failed_count', 0)}",
+    ]
+    if resolved_run:
+        summary_lines.append(f"Run ID: {resolved_run}")
+    if run_url:
+        summary_lines.append(f"Logs: {run_url}")
+    summary_lines.append("Human review required. Nothing has been approved or published.")
+    summary_text = truncate_text("\n".join(summary_lines), MAX_MESSAGE_CHARS)
+
+    if not dry_run:
+        telegram_request(
+            token,
+            "sendMessage",
+            {"chat_id": chat_id, "text": summary_text},
+            timeout=30,
+            secrets=secrets,
+        )
+    else:
+        print("DRY RUN: Would send summary header.")
+
+    sent = 0
+    failed = 0
+    deliveries: list[dict[str, str]] = []
+    for clip in clips:
+        cid = str(clip.get("candidate_id", "unknown"))
+        try:
+            method_used = send_clip(
+                token,
+                chat_id,
+                package_dir,
+                clip,
+                resolved_campaign,
+                resolved_run,
+                secrets,
+                dry_run=dry_run,
+            )
+            sent += 1
+            deliveries.append({"candidate_id": cid, "method": method_used, "status": "sent"})
+            print(f"SENT {cid} via {method_used}")
+        except Exception as exc:
+            failed += 1
+            err = redact_secrets(exc, secrets)
+            deliveries.append({"candidate_id": cid, "status": "error", "error": err})
+            print(f"ERROR sending {cid}: {err}", file=sys.stderr)
+
+    print(f"TELEGRAM REVIEW SUMMARY: sent={sent}/{len(clips)} failed={failed}")
+    return {
+        "status": "sent" if sent > 0 and failed == 0 else "partial_or_failed",
+        "sent": sent,
+        "failed": failed,
+        "total": len(clips),
+        "deliveries": deliveries,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Send rendered ClipOrbit review clips via Telegram Bot API."
@@ -315,6 +412,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional workflow run ID override.",
     )
     parser.add_argument(
+        "--candidate-ids",
+        default="",
+        help="Optional comma-separated candidate IDs to send.",
+    )
+    parser.add_argument(
         "--max-clips",
         type=int,
         default=0,
@@ -330,90 +432,24 @@ def main(argv: list[str] | None = None) -> int:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     secrets = [s for s in (token, chat_id) if s]
-
-    if not args.dry_run and (not token or not chat_id):
-        print(
-            "Telegram review delivery skipped: TELEGRAM_BOT_TOKEN or "
-            "TELEGRAM_CHAT_ID is not set."
-        )
-        return 0
-
-    if not args.package_dir.is_dir():
-        print(f"ERROR: Package directory not found: {args.package_dir}", file=sys.stderr)
-        return 1
+    wanted_ids = [x.strip() for x in args.candidate_ids.split(",") if x.strip()] or None
 
     try:
-        manifest, clips = load_package_clips(args.package_dir)
+        result = send_package_to_telegram(
+            args.package_dir,
+            campaign_id=args.campaign_id,
+            run_id=args.run_id,
+            candidate_ids=wanted_ids,
+            max_clips=args.max_clips,
+            dry_run=args.dry_run,
+        )
     except Exception as exc:
-        print(f"ERROR: Failed to load review package: {redact_secrets(exc, secrets)}", file=sys.stderr)
+        print(f"ERROR: Failed to send review package: {redact_secrets(exc, secrets)}", file=sys.stderr)
         return 1
 
-    campaign_id = args.campaign_id.strip() or str(manifest.get("campaign_id") or "unknown")
-    run_id = args.run_id.strip() or str(manifest.get("source_run_id") or os.getenv("GITHUB_RUN_ID", ""))
-    run_url = str(manifest.get("source_run_url") or "").strip()
-
-    if args.max_clips > 0:
-        clips = clips[: args.max_clips]
-
-    if not clips:
-        print("No rendered clips found in package; nothing to send.")
+    if result["status"] in {"skipped", "empty", "sent"}:
         return 0
-
-    summary_lines = [
-        f"ClipOrbit Review Package: {campaign_id}",
-        f"Rendered clips: {len(clips)} | Render errors: {manifest.get('failed_count', 0)}",
-    ]
-    if run_id:
-        summary_lines.append(f"Run ID: {run_id}")
-    if run_url:
-        summary_lines.append(f"Logs: {run_url}")
-    summary_lines.append("Human review required. Nothing has been approved or published.")
-    summary_text = truncate_text("\n".join(summary_lines), MAX_MESSAGE_CHARS)
-
-    if not args.dry_run:
-        try:
-            telegram_request(
-                token,
-                "sendMessage",
-                {"chat_id": chat_id, "text": summary_text},
-                timeout=30,
-                secrets=secrets,
-            )
-        except Exception as exc:
-            print(
-                f"ERROR: Failed to send Telegram header message: {redact_secrets(exc, secrets)}",
-                file=sys.stderr,
-            )
-            return 1
-    else:
-        print("DRY RUN: Would send summary header.")
-
-    sent = 0
-    failed = 0
-    for clip in clips:
-        cid = str(clip.get("candidate_id", "unknown"))
-        try:
-            method_used = send_clip(
-                token,
-                chat_id,
-                args.package_dir,
-                clip,
-                campaign_id,
-                run_id,
-                secrets,
-                dry_run=args.dry_run,
-            )
-            sent += 1
-            print(f"SENT {cid} via {method_used}")
-        except Exception as exc:
-            failed += 1
-            print(
-                f"ERROR sending {cid}: {redact_secrets(exc, secrets)}",
-                file=sys.stderr,
-            )
-
-    print(f"TELEGRAM REVIEW SUMMARY: sent={sent}/{len(clips)} failed={failed}")
-    return 0 if sent > 0 and failed == 0 else 1
+    return 1
 
 
 if __name__ == "__main__":

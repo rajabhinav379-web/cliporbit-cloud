@@ -9,12 +9,19 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import statistics
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
+
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
 WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
@@ -351,7 +358,327 @@ def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_d
     for rank, candidate in enumerate(selected, start=1):
         candidate["candidate_id"] = f"CO-{campaign_prefix}-{rank:03d}"
         candidate["rank"] = rank
+        candidate.setdefault("detection_source", "heuristic")
     return selected
+
+
+def _redact_key(text: Any, api_key: str) -> str:
+    out = str(text)
+    if api_key:
+        out = out.replace(api_key, "[REDACTED]")
+    return out
+
+
+def build_gemini_prompt(
+    segments: list[dict[str, Any]],
+    min_duration: float,
+    max_duration: float,
+    max_candidates: int,
+    campaign_id: str,
+) -> str:
+    """Build a structured transcript-ranking prompt for Gemini."""
+    lines: list[str] = []
+    total_chars = 0
+    max_prompt_chars = 100_000
+    for seg in segments:
+        line = f"[{seg['start']:.2f}-{seg['end']:.2f}] {seg['text']}"
+        if total_chars + len(line) + 1 > max_prompt_chars:
+            break
+        lines.append(line)
+        total_chars += len(line) + 1
+
+    schema_instructions = (
+        f"You are selecting candidate short-form podcast clips for campaign '{campaign_id}'.\n"
+        f"Select up to {max_candidates} non-overlapping segments between {min_duration:.1f} and "
+        f"{max_duration:.1f} seconds long that teach one clear, practical business lesson "
+        "(AI/automation, unit economics, brand/marketing, customer experience, operations, or leadership).\n"
+        "Avoid clickbait, profanity, purely personal/medical discussions without business lessons, and overlapping clips.\n"
+        "Return ONLY valid JSON matching this schema:\n"
+        '{"candidates": [{"start_seconds": number, "end_seconds": number, "score": number (0-100), '
+        '"primary_topic": string, "hook_idea": string, '
+        '"strong_business_evidence": [string], "editorial_reasons": [string]}]}\n\n'
+        "Transcript segments:\n"
+    )
+    return schema_instructions + "\n".join(lines)
+
+
+def call_gemini_api(
+    prompt: str,
+    api_key: str,
+    model: str = DEFAULT_GEMINI_MODEL,
+    timeout: int = 45,
+) -> str:
+    """Call Gemini generateContent API using the x-goog-api-key header."""
+    safe_model = urllib.parse.quote(model, safe=".-_")
+    url = f"{GEMINI_API_BASE}/{safe_model}:generateContent"
+    payload = json.dumps(
+        {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "User-Agent": "ClipOrbit-Studio",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"Gemini API HTTP {exc.code}: {_redact_key(body, api_key)[:250]}"
+        ) from None
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Gemini API error ({type(exc).__name__}): {_redact_key(exc, api_key)[:200]}"
+        ) from None
+
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise RuntimeError("Gemini API returned no candidates")
+    parts = candidates[0].get("content", {}).get("parts") or []
+    text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
+    if not text:
+        raise RuntimeError("Gemini API returned empty content")
+    return text
+
+
+def parse_gemini_json(raw_text: str) -> list[dict[str, Any]]:
+    """Parse Gemini JSON output safely, stripping optional markdown code fences."""
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    parsed = json.loads(cleaned)
+    if isinstance(parsed, dict):
+        items = parsed.get("candidates")
+    elif isinstance(parsed, list):
+        items = parsed
+    else:
+        raise ValueError("Gemini output must be a JSON object or array")
+    if not isinstance(items, list):
+        raise ValueError("Gemini output 'candidates' field must be a list")
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _window_from_bounds(
+    segments: list[dict[str, Any]],
+    start: float,
+    end: float,
+    min_duration: float,
+    max_duration: float,
+) -> list[dict[str, Any]]:
+    """Snap requested bounds to real transcript segments within duration limits."""
+    matched = [s for s in segments if s["end"] > start and s["start"] < end]
+    while matched and (matched[-1]["end"] - matched[0]["start"]) > max_duration:
+        if len(matched) == 1:
+            break
+        front_excess = start - matched[0]["start"]
+        back_excess = matched[-1]["end"] - end
+        if front_excess >= back_excess:
+            matched.pop(0)
+        else:
+            matched.pop()
+    if not matched:
+        return []
+    dur = matched[-1]["end"] - matched[0]["start"]
+    if not (min_duration <= dur <= max_duration):
+        return []
+    return matched
+
+
+def validate_gemini_candidates(
+    raw_candidates: list[dict[str, Any]],
+    segments: list[dict[str, Any]],
+    min_duration: float,
+    max_duration: float,
+    max_candidates: int,
+    campaign_id: str,
+) -> list[dict[str, Any]]:
+    """Validate and normalize Gemini-proposed candidates against transcript segments."""
+    validated: list[dict[str, Any]] = []
+    for raw in raw_candidates:
+        try:
+            req_start = float(raw["start_seconds"])
+            req_end = float(raw["end_seconds"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (math.isfinite(req_start) and math.isfinite(req_end)) or req_end <= req_start:
+            continue
+
+        window = _window_from_bounds(segments, req_start, req_end, min_duration, max_duration)
+        if not window:
+            continue
+
+        start = window[0]["start"]
+        end = window[-1]["end"]
+        duration = end - start
+        text = " ".join(item["text"] for item in window).strip()
+        tokens = words(text)
+        token_count = len(tokens)
+        if token_count < 45:
+            continue
+
+        token_set = set(tokens)
+        topic_raw = phrase_hits(text.lower(), token_set)
+        sorted_topics = sorted(topic_raw.items(), key=lambda kv: (-kv[1], kv[0]))
+
+        try:
+            raw_score = float(raw.get("score", 75.0))
+        except (TypeError, ValueError):
+            raw_score = 75.0
+        if not math.isfinite(raw_score):
+            raw_score = 75.0
+        score = round(max(0.0, min(100.0, raw_score)), 2)
+
+        primary_topic = str(raw.get("primary_topic") or "").strip()
+        if not primary_topic:
+            primary_topic = sorted_topics[0][0] if sorted_topics else "General business discussion"
+
+        hook_idea = str(raw.get("hook_idea") or "").strip()
+        if not hook_idea:
+            hook_idea = HOOK_TEMPLATES.get(
+                primary_topic, "A practical business insight from the conversation"
+            )
+
+        raw_evidence = raw.get("strong_business_evidence")
+        evidence = (
+            sorted({str(x).strip()[:60] for x in raw_evidence if str(x).strip()})[:12]
+            if isinstance(raw_evidence, list)
+            else []
+        )
+        if not evidence:
+            evidence = sorted(
+                t for t in STRONG_EVIDENCE
+                if (" " in t and t in text.lower()) or (" " not in t and t in token_set)
+            )[:12]
+
+        raw_reasons = raw.get("editorial_reasons")
+        reasons = (
+            [str(x).strip()[:160] for x in raw_reasons if str(x).strip()][:5]
+            if isinstance(raw_reasons, list)
+            else []
+        )
+        if not reasons:
+            reasons = ["selected by Gemini editorial ranking and verified against transcript"]
+
+        confidences = [
+            item["probability"]
+            for seg in window
+            for item in seg["words"]
+            if "probability" in item
+        ]
+        avg_confidence = statistics.mean(confidences) if confidences else None
+        heuristic = score_window(window, min_duration, max_duration)
+        components = (
+            heuristic["score_components"]
+            if heuristic is not None
+            else {
+                "business_topic_relevance": 0.0,
+                "lesson_language": 0.0,
+                "examples_and_specifics": 0.0,
+                "word_confidence": round(
+                    7.5 if avg_confidence is None else max(0.0, min(10.0, avg_confidence * 10.0)),
+                    2,
+                ),
+                "sentence_structure": 0.0,
+                "word_count_fit": 0.0,
+                "duration_fit": 0.0,
+                "personal_context_penalty": 0.0,
+            }
+        )
+
+        validated.append(
+            {
+                "start_seconds": round(start, 3),
+                "end_seconds": round(end, 3),
+                "duration_seconds": round(duration, 3),
+                "start_timecode": timecode(start),
+                "end_timecode": timecode(end),
+                "score": score,
+                "score_components": components,
+                "strong_business_evidence": evidence,
+                "average_word_probability": round(avg_confidence, 4) if avg_confidence is not None else None,
+                "word_count": token_count,
+                "topic_tags": [topic for topic, _ in sorted_topics] or [primary_topic],
+                "primary_topic": primary_topic[:100],
+                "hook_idea": hook_idea[:240],
+                "editorial_reasons": reasons,
+                "transcript_excerpt": text,
+                "requires_human_review": True,
+                "detection_source": "gemini",
+            }
+        )
+
+    validated.sort(
+        key=lambda item: (-item["score"], abs(item["duration_seconds"] - 45.0), item["start_seconds"])
+    )
+    selected: list[dict[str, Any]] = []
+    for candidate in validated:
+        if any(overlap_ratio(candidate, prev) >= 0.40 for prev in selected):
+            continue
+        selected.append(candidate)
+        if len(selected) >= max_candidates:
+            break
+
+    campaign_prefix = re.sub(r"[^A-Z0-9]+", "-", campaign_id.upper()).strip("-")[:18] or "CAMPAIGN"
+    for rank, candidate in enumerate(selected, start=1):
+        candidate["candidate_id"] = f"CO-{campaign_prefix}-{rank:03d}"
+        candidate["rank"] = rank
+    return selected
+
+
+def detect_candidates_with_fallback(
+    segments: list[dict[str, Any]],
+    min_duration: float,
+    max_duration: float,
+    max_candidates: int,
+    campaign_id: str,
+    *,
+    api_key: str | None = None,
+    model: str = DEFAULT_GEMINI_MODEL,
+) -> tuple[list[dict[str, Any]], str, str | None]:
+    """Use Gemini ranking when GEMINI_API_KEY is available, falling back to heuristics."""
+    resolved_key = (os.getenv("GEMINI_API_KEY", "") if api_key is None else api_key).strip()
+    fallback_reason: str | None = None
+
+    if resolved_key:
+        try:
+            prompt = build_gemini_prompt(
+                segments, min_duration, max_duration, max_candidates, campaign_id
+            )
+            raw_text = call_gemini_api(prompt, resolved_key, model=model)
+            raw_candidates = parse_gemini_json(raw_text)
+            selected = validate_gemini_candidates(
+                raw_candidates,
+                segments,
+                min_duration,
+                max_duration,
+                max_candidates,
+                campaign_id,
+            )
+            if selected:
+                return selected, "gemini", None
+            fallback_reason = "Gemini returned no valid candidates matching transcript and duration constraints"
+        except Exception as exc:
+            fallback_reason = _redact_key(exc, resolved_key)
+            print(f"WARNING: Gemini detection failed, falling back to heuristics: {fallback_reason}", file=sys.stderr)
+
+    heuristic_candidates = detect_candidates(
+        segments, min_duration, max_duration, max_candidates, campaign_id
+    )
+    return heuristic_candidates, "heuristic", fallback_reason
 
 
 def main() -> int:
@@ -362,6 +689,8 @@ def main() -> int:
     parser.add_argument("--max-duration", type=float, default=60.0)
     parser.add_argument("--max-candidates", type=int, default=12)
     parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "first-press"))
+    parser.add_argument("--gemini-model", default=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
+    parser.add_argument("--no-gemini", action="store_true", help="Disable Gemini API and use heuristic scoring only")
     args = parser.parse_args()
 
     if args.min_duration <= 0 or args.max_duration <= args.min_duration:
@@ -373,7 +702,16 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     try:
         metadata, segments = load_segments(transcript_path)
-        candidates = detect_candidates(segments, args.min_duration, args.max_duration, args.max_candidates, args.campaign_id)
+        api_key = "" if args.no_gemini else os.getenv("GEMINI_API_KEY", "").strip()
+        candidates, source, fallback_reason = detect_candidates_with_fallback(
+            segments,
+            args.min_duration,
+            args.max_duration,
+            args.max_candidates,
+            args.campaign_id,
+            api_key=api_key,
+            model=args.gemini_model,
+        )
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -382,17 +720,24 @@ def main() -> int:
         print("ERROR: No candidate windows met the configured business-evidence criteria.", file=sys.stderr)
         return 2
 
+    method_desc = (
+        f"Gemini API ({args.gemini_model}) with deterministic transcript validation"
+        if source == "gemini"
+        else "weighted deterministic transcript heuristics; no external LLM"
+    )
     report = {
         "campaign_id": args.campaign_id,
         "source_file": metadata.get("source_file", transcript_path.name),
         "transcript_model": metadata.get("model", "unknown"),
         "language": metadata.get("language", "unknown"),
         "episode_duration_seconds": metadata.get("audio_duration_seconds") or metadata.get("duration"),
-        "detection_method": "weighted deterministic transcript heuristics; no external LLM",
+        "detection_method": method_desc,
+        "detection_source": source,
+        "gemini_fallback_reason": fallback_reason,
         "duration_constraints_seconds": {"minimum": args.min_duration, "maximum": args.max_duration},
         "candidate_count": len(candidates),
         "important_limitations": [
-            "Scores are heuristic ranking signals, not probabilities or guarantees of clip quality.",
+            "Scores are heuristic or AI-assisted ranking signals, not probabilities or guarantees of clip quality.",
             "The detector cannot inspect video framing, speaker identity, expressions, shot changes, or audio emphasis.",
             "Transcript word probabilities are not guaranteed word-accuracy scores.",
             "Business relevance must be checked against the full source footage and campaign brief.",
@@ -415,7 +760,7 @@ def main() -> int:
     print(f"Transcript segments analyzed: {len(segments)}")
     print(f"Candidate windows selected: {len(candidates)}")
     print(f"Duration range: {args.min_duration:.0f}-{args.max_duration:.0f} seconds")
-    print("Method: weighted, explainable heuristics")
+    print(f"Method: {method_desc}")
     print("\n=== TOP CANDIDATES ===")
     for item in candidates:
         print(f"#{item['rank']} | {item['candidate_id']} | score={item['score']:.2f} | {item['start_timecode']}–{item['end_timecode']} | {item['primary_topic']}")

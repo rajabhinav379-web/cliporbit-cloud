@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
           python engine/validate_campaign.py
-          python -m py_compile engine/detect_moments.py engine/render_candidates.py engine/build_review_dashboard.py
+          python -m py_compile engine/detect_moments.py engine/render_candidates.py engine/build_review_dashboard.py engine/send_telegram_review.py
           python - <<'PY'
           import os
           import yaml
@@ -635,6 +635,8 @@ jobs:
       # =========================================
 
       - name: Detect and rank business moments
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -733,6 +735,18 @@ jobs:
             --repository "$GITHUB_REPOSITORY"
           test -s /tmp/cliporbit/review-package/index.html
           test -s /tmp/cliporbit/review-package/manifest.json
+
+      - name: Deliver review previews to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python engine/send_telegram_review.py \
+            --package-dir /tmp/cliporbit/review-package \
+            --campaign-id "$CAMPAIGN_ID" \
+            --run-id "$GITHUB_RUN_ID"
 
       # =========================================
       # STEP 9: PUBLISH A TEMPORARY REVIEW PACKAGE (NO PUBLIC POSTING)

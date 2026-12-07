@@ -46,14 +46,25 @@ def make_cues(words,start,end):
     cues=[]; group=[]; lines=["",""]
     def flush():
         if group:
-            cues.append({"start":max(0,group[0]["start"]-start),"end":min(end-start,group[-1]["end"]-start+.12),
-                         "text":"\n".join(x for x in lines if x)})
+            c_start=max(0.0,group[0]["start"]-start)
+            c_end=min(end-start,group[-1]["end"]-start+.12)
+            cue_words=[
+                {
+                    "text":item["text"],
+                    "line":item["line"],
+                    "start":max(c_start,min(c_end,item["start"]-start)),
+                    "end":max(c_start,min(c_end,item["end"]-start)),
+                }
+                for item in group
+            ]
+            cues.append({"start":c_start,"end":c_end,"text":"\n".join(x for x in lines if x),"words":cue_words})
     for w in selected:
         tok=w["text"]; i=0 if not lines[0] or len((lines[0]+" "+tok).strip())<=28 else 1
         if len(group)>=6 or (lines[i] and len((lines[i]+" "+tok).strip())>28):
             flush(); group.clear(); lines=["",""]
             i=0
-        lines[i]=(lines[i]+" "+tok).strip(); group.append(w)
+        lines[i]=(lines[i]+" "+tok).strip()
+        group.append({"text":tok,"line":i,"start":w["start"],"end":w["end"]})
         if tok.endswith((".", "?", "!")): flush(); group.clear(); lines=["",""]
     flush()
     cues=[x for x in cues if x["end"]>x["start"] and x["text"].strip()]
@@ -62,6 +73,9 @@ def make_cues(words,start,end):
     for i in range(len(cues)-1):
         if cues[i]["end"] >= cues[i+1]["start"]:
             cues[i]["end"]=max(cues[i]["start"]+0.08,cues[i+1]["start"]-0.03)
+        for item in cues[i].get("words",[]):
+            item["start"]=min(item["start"],cues[i]["end"])
+            item["end"]=min(item["end"],cues[i]["end"])
     return [x for x in cues if x["end"]>x["start"]]
 
 def stamp(t,vtt=False):
@@ -84,6 +98,58 @@ def ass_escape(text):
     return (str(text).replace("\\", "\\\\").replace("{", "\\{")
             .replace("}", "\\}").replace("\n", r"\N"))
 
+def _format_active_ass_text(cue_words, active_index):
+    lines = [[], []]
+    for idx, item in enumerate(cue_words):
+        escaped = ass_escape(item["text"])
+        if idx == active_index:
+            token = r"{\c&H0000E5FF&\b1}" + escaped + r"{\c&H00FFFFFF&\b0}"
+        else:
+            token = escaped
+        line_idx = 1 if item.get("line") == 1 else 0
+        lines[line_idx].append(token)
+    return r"\N".join(" ".join(tokens) for tokens in lines if tokens)
+
+
+def _cue_dialogue_lines(cue):
+    cue_words = cue.get("words") or []
+    if not cue_words:
+        return [
+            f"Dialogue: 0,{ass_stamp(cue['start'])},{ass_stamp(cue['end'])},Default,,0,0,0,,{ass_escape(cue['text'])}"
+        ]
+
+    c_start = float(cue["start"])
+    c_end = float(cue["end"])
+    if c_end - c_start < 0.02 * len(cue_words):
+        return [
+            f"Dialogue: 0,{ass_stamp(c_start)},{ass_stamp(c_end)},Default,,0,0,0,,{ass_escape(cue['text'])}"
+        ]
+
+    lines = []
+    cursor = c_start
+    count = len(cue_words)
+    for idx, item in enumerate(cue_words):
+        if idx == count - 1:
+            step_end = c_end
+        else:
+            next_start = float(cue_words[idx + 1].get("start", item.get("end", cursor)))
+            midpoint = (float(item.get("end", cursor)) + next_start) / 2.0
+            remaining_min = 0.02 * (count - 1 - idx)
+            step_end = max(cursor + 0.02, min(c_end - remaining_min, midpoint))
+        if ass_stamp(step_end) > ass_stamp(cursor):
+            text = _format_active_ass_text(cue_words, idx)
+            lines.append(
+                f"Dialogue: 0,{ass_stamp(cursor)},{ass_stamp(step_end)},Default,,0,0,0,,{text}"
+            )
+            cursor = step_end
+
+    if not lines:
+        return [
+            f"Dialogue: 0,{ass_stamp(c_start)},{ass_stamp(c_end)},Default,,0,0,0,,{ass_escape(cue['text'])}"
+        ]
+    return lines
+
+
 def write_ass(cues,path,width=1080,height=1920,font_size=38,bottom_margin=780):
     header=f"""[Script Info]
 Title: ClipOrbit readable subtitles
@@ -100,18 +166,21 @@ Style: Default,DejaVu Sans,{font_size},&H00FFFFFF,&H000000FF,&H00000000,&H800000
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    dialogues="\n".join(
-        f"Dialogue: 0,{ass_stamp(c['start'])},{ass_stamp(c['end'])},Default,,0,0,0,,{ass_escape(c['text'])}"
-        for c in cues
-    )
+    dialogues="\n".join(line for c in cues for line in _cue_dialogue_lines(c))
     path.write_text(header+dialogues+"\n",encoding="utf-8")
 
 def probe(path):
     return json.loads(cmd(["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type,width,height","-of","json",str(path)]))
 
+def _filter_path(path):
+    return path.as_posix().replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+
 def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maximum=60.0):
     cid=str(c["candidate_id"])
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{2,40}",cid): raise ValueError("unsafe candidate ID")
+    source_meta=probe(video)
+    if not any(s.get("codec_type")=="audio" for s in source_meta.get("streams",[])):
+        raise ValueError("source video has no audio stream")
     start,end,notes=bounds(c,words,source_duration,minimum,maximum); dur=end-start
     if not minimum<=dur<=maximum: raise ValueError(f"candidate duration {dur:.2f}s outside {minimum:g}-{maximum:g}s")
     for d in ("videos","subtitles","posters"): (out/d).mkdir(parents=True,exist_ok=True)
@@ -122,22 +191,27 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
     # Match the subtitle canvas to the portrait output resolution. The old
     # default SRT canvas scaled a 54pt font to several hundred pixels.
     write_ass(cues,ass,width,height,font_size=38,bottom_margin=780)
+    fade_out_start=max(0.0,dur-0.06)
     filt=(f"[0:v]split=2[b][f];[b]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=8:2,scale={width}:{height}[bg];"
           f"[f]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps},"
-          f"subtitles=filename='{ass.as_posix()}'[v]")
+          f"subtitles=filename='{_filter_path(ass)}'[v];"
+          f"[0:a]highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.04,"
+          f"afade=t=out:st={fade_out_start:.3f}:d=0.06,aresample=async=1[a]")
     cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",str(video),"-t",str(dur),
-         "-filter_complex",filt,"-map","[v]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","24","-pix_fmt","yuv420p",
-         "-r",str(fps),"-c:a","aac","-b:a","112k","-movflags","+faststart",str(mp4)])
+         "-filter_complex",filt,"-map","[v]","-map","[a]","-c:v","libx264","-preset","veryfast","-crf","24","-pix_fmt","yuv420p",
+         "-r",str(fps),"-c:a","aac","-b:a","128k","-ar","48000","-ac","2","-movflags","+faststart",str(mp4)])
     if not mp4.is_file() or mp4.stat().st_size<50000: raise RuntimeError("FFmpeg output missing or unexpectedly small")
     meta=probe(mp4); v=next((x for x in meta.get("streams",[]) if x.get("codec_type")=="video"),{})
     a=next((x for x in meta.get("streams",[]) if x.get("codec_type")=="audio"),None)
     actual=float(meta.get("format",{}).get("duration",0) or 0)
     if (v.get("width"),v.get("height"))!=(width,height) or not a or not minimum<=actual<=maximum: raise RuntimeError("rendered video failed stream/duration validation")
     cue=cues[0]; t=max(.1,min(actual-.1,(cue["start"]+cue["end"])/2))
-    cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(t),"-i",str(mp4),"-frames:v","1",str(jpg)])
+    cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(t),"-i",str(mp4),"-frames:v","1","-q:v","2",str(jpg)])
+    if not jpg.is_file() or not jpg.stat().st_size: raise RuntimeError("FFmpeg poster image missing or empty")
     return {"candidate_id":cid,"rank":c.get("rank"),"title":c.get("title") or c.get("primary_topic") or cid,
         "hook_idea":c.get("hook_idea") or c.get("neutral_hook_idea",""),"primary_topic":c.get("primary_topic",""),
         "score":c.get("score"),"start_seconds":start,"end_seconds":end,"duration_seconds":round(actual,2),
+        "fps":fps,"active_captions":True,"audio_normalized":True,
         "transcript_excerpt":c.get("transcript_excerpt",""),"boundary_review_notes":notes,"caption_count":len(cues),
         "video_path":f"videos/{cid}.mp4","subtitle_path":f"subtitles/{cid}.srt","webvtt_path":f"subtitles/{cid}.vtt","ass_subtitle_path":f"subtitles/{cid}.ass",
         "poster_path":f"posters/{cid}.jpg","video_bytes":mp4.stat().st_size,"render_status":"passed","human_review_required":True}

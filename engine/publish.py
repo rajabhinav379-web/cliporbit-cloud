@@ -6,6 +6,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from engine.send_telegram_review import (  # noqa: E402
+    MAX_MESSAGE_CHARS,
+    redact_secrets,
+    send_package_to_telegram,
+    telegram_request,
+    truncate_text,
+)
+
 def read_json(path: Path) -> dict[str, Any]:
     if not path.is_file(): raise ValueError(f"Required file missing: {path}")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -119,12 +131,80 @@ def upload_facebook(path,title,description,campaign):
     if finish.json().get("success") is not True:raise RuntimeError("Meta publishing phase was not confirmed")
     return {"video_id":vid,"status":"publish_requested","note":"Check Page content for final processing status"}
 
+def deliver_review_to_telegram(
+    package_dir: Path,
+    campaign_id: str,
+    source_run_id: str,
+    candidate_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Deliver rendered package clips to Telegram for human review only."""
+    try:
+        return send_package_to_telegram(
+            package_dir,
+            campaign_id=campaign_id,
+            run_id=source_run_id,
+            candidate_ids=candidate_ids,
+        )
+    except Exception as exc:
+        secrets = [
+            os.getenv(k, "").strip()
+            for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")
+            if os.getenv(k, "").strip()
+        ]
+        safe_err = redact_secrets(exc, secrets)
+        print(f"WARNING: Telegram review delivery failed: {safe_err}", file=sys.stderr)
+        return {"status": "error", "error": safe_err, "sent": 0, "failed": 0, "total": 0}
+
+
+def notify_publish_report_telegram(report: dict[str, Any]) -> str:
+    """Send a concise redacted publish/preflight status note to Telegram if configured."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return "skipped"
+    secrets = [
+        v
+        for v in (
+            token,
+            chat_id,
+            os.getenv("GITHUB_TOKEN", "").strip(),
+            os.getenv("YOUTUBE_CLIENT_SECRET", "").strip(),
+            os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip(),
+            os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN", "").strip(),
+        )
+        if v
+    ]
+    lines = [
+        f"ClipOrbit Publish Report ({report.get('mode', 'DRY_RUN')})",
+        f"Campaign: {report.get('campaign_id', '')} | Run: {report.get('source_run_id', '')}",
+        f"Status: {report.get('status', '')} | Blocked: {report.get('blocked', True)}",
+        f"Candidates: {', '.join(report.get('candidate_ids', []))}",
+        f"Platforms: {', '.join(report.get('platforms', []))}",
+    ]
+    issues = report.get("issues") or []
+    if issues:
+        lines.append("Issues: " + "; ".join(str(x) for x in issues[:5]))
+    uploads = report.get("uploads") or []
+    if uploads:
+        lines.append(f"Uploads submitted: {len(uploads)}")
+    text = truncate_text(redact_secrets("\n".join(lines), secrets), MAX_MESSAGE_CHARS)
+    try:
+        telegram_request(token, "sendMessage", {"chat_id": chat_id, "text": text}, timeout=30, secrets=secrets)
+        return "sent"
+    except Exception as exc:
+        safe_err = redact_secrets(exc, secrets)
+        print(f"WARNING: Telegram status notification failed: {safe_err}", file=sys.stderr)
+        return f"error: {safe_err}"
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--campaign",required=True,type=Path);p.add_argument("--eligibility",required=True,type=Path)
     p.add_argument("--approvals",required=True,type=Path);p.add_argument("--package",required=True,type=Path)
     p.add_argument("--candidate-ids",required=True);p.add_argument("--source-run-id",required=True)
     p.add_argument("--platforms",default="youtube");p.add_argument("--publish-live",action="store_true")
+    p.add_argument("--send-telegram-review",action="store_true",help="Send selected package clips to Telegram for human review without publishing externally")
+    p.add_argument("--notify-telegram",action="store_true",help="Send preflight/publish summary to Telegram when credentials are set")
     p.add_argument("--report",type=Path,default=Path("publish-report.json"));a=p.parse_args()
     try:
       import yaml
@@ -144,12 +224,6 @@ def main():
           needed = (("YOUTUBE_CLIENT_ID","YOUTUBE_CLIENT_SECRET","YOUTUBE_REFRESH_TOKEN") if plat=="youtube" else ("FACEBOOK_PAGE_ID","FACEBOOK_PAGE_ACCESS_TOKEN"))
           for name in needed:
             if not os.getenv(name): issues.append(f"Missing live credential: {name}")
-        if a.publish_live and plat=="youtube":
-          for key in ("YOUTUBE_CLIENT_ID","YOUTUBE_CLIENT_SECRET","YOUTUBE_REFRESH_TOKEN"):
-            if not os.getenv(key): issues.append(f"Missing live credential: {key}")
-        if a.publish_live and plat=="facebook":
-          for key in ("FACEBOOK_PAGE_ID","FACEBOOK_PAGE_ACCESS_TOKEN"):
-            if not os.getenv(key): issues.append(f"Missing live credential: {key}")
       clips={x.get("candidate_id"):x for x in manifest.get("clips",[])}; ledger_approvals=approvals.get("decisions",{}); selected=[]
       for item in ids:
         clip=clips.get(item)
@@ -178,9 +252,13 @@ def main():
         if not minimum<=m["duration"]<=maximum:issues.append(f"{clip['candidate_id']} duration outside campaign limits {minimum:g}-{maximum:g}s")
       report={"campaign_id":cid,"source_run_id":str(a.source_run_id),"candidate_ids":ids,"platforms":platforms,
         "mode":"LIVE" if a.publish_live else "DRY_RUN","blocked":bool(issues),"issues":issues,"uploads":[]}
+      if a.send_telegram_review:
+        report["telegram_review"]=deliver_review_to_telegram(a.package,str(cid),str(a.source_run_id),ids)
       if not a.publish_live:
         report["status"]="DRY_RUN_BLOCKED" if issues else "DRY_RUN_READY"
         report["message"]="No upload was attempted."
+        if a.notify_telegram:
+          report["telegram_notification"]=notify_publish_report_telegram(report)
         a.report.write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return 0
       token=os.getenv("GITHUB_TOKEN","");repo=os.getenv("GITHUB_REPOSITORY","");actor=os.getenv("GITHUB_ACTOR","")
       if not token or not repo or not actor:raise ValueError("Live publish requires GitHub token/repository/actor")
@@ -191,7 +269,9 @@ def main():
           if entries.get(key,{}).get("status") in {"upload_started","published","unknown_manual_review"}:
             issues.append(f"{key} has prior upload state; manual reconciliation required")
       if issues:
-        report.update({"status":"BLOCKED","blocked":True,"issues":issues});a.report.write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return 2
+        report.update({"status":"BLOCKED","blocked":True,"issues":issues})
+        if a.notify_telegram:report["telegram_notification"]=notify_publish_report_telegram(report)
+        a.report.write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return 2
       for clip in selected:
         title,description=metadata(clip,campaign);video=a.package/clip["video_path"]
         for plat in platforms:
@@ -210,9 +290,12 @@ def main():
             try:sha=save_ledger(ledger,token,url,sha)
             except Exception as ledger_error:print("CRITICAL: ledger update failed; inspect platform before retry",type(ledger_error).__name__,file=sys.stderr)
             report.update({"status":"PARTIAL_OR_UNKNOWN_UPLOAD","blocked":True,"issues":[f"{key}: upload outcome uncertain; check native platform before retry"]})
+            if a.notify_telegram:report["telegram_notification"]=notify_publish_report_telegram(report)
             a.report.write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return 3
       report.update({"status":"UPLOADS_SUBMITTED","blocked":False,"publishing_ledger_updated":True})
+      if a.notify_telegram:report["telegram_notification"]=notify_publish_report_telegram(report)
       a.report.write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return 0
     except Exception as e:
-      print("ERROR:",str(e),file=sys.stderr);return 1
+      secrets=[os.getenv(k,"").strip() for k in ("GITHUB_TOKEN","YOUTUBE_CLIENT_SECRET","YOUTUBE_REFRESH_TOKEN","FACEBOOK_PAGE_ACCESS_TOKEN","TELEGRAM_BOT_TOKEN","TELEGRAM_CHAT_ID") if os.getenv(k,"").strip()]
+      print("ERROR:",redact_secrets(e,secrets),file=sys.stderr);return 1
 if __name__=="__main__":raise SystemExit(main())
