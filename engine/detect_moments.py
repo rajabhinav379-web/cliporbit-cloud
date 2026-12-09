@@ -328,7 +328,97 @@ def overlap_ratio(a: dict[str, Any], b: dict[str, Any]) -> float:
     return intersection / shorter if shorter > 0 else 0.0
 
 
-def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_duration: float, max_candidates: int, campaign_id: str) -> list[dict[str, Any]]:
+def load_campaign_rules(campaign_id: str, campaign_file: Path | None = None) -> dict[str, Any]:
+    """Load optional campaign rules (blocked keywords, hook templates, duration limits)."""
+    path = campaign_file or (Path(__file__).resolve().parents[1] / "campaigns" / f"{campaign_id}.yaml")
+    if not path.is_file():
+        return {}
+    try:
+        import yaml
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return {}
+    content = cfg.get("content") or {}
+    out = cfg.get("output") or {}
+    min_dur = out.get("min_duration_seconds")
+    if min_dur is None:
+        min_dur = out.get("minimum_duration_seconds")
+    max_dur = out.get("max_duration_seconds")
+    if max_dur is None:
+        max_dur = out.get("maximum_duration_seconds")
+    return {
+        "blocked_keywords": [str(k).strip() for k in (content.get("blocked_keywords") or []) if str(k).strip()],
+        "hook_templates": [str(h).strip() for h in (content.get("hook_templates") or []) if str(h).strip()],
+        "english_only": bool(content.get("english_only", False)),
+        "min_duration": float(min_dur) if min_dur is not None else None,
+        "max_duration": float(max_dur) if max_dur is not None else None,
+    }
+
+
+def contains_blocked_keyword(text: str, blocked_keywords: list[str] | tuple[str, ...] | None) -> str | None:
+    """Return the first matched blocked keyword/topic (case-insensitive) or None."""
+    if not blocked_keywords or not text:
+        return None
+    for kw in blocked_keywords:
+        cleaned = str(kw).strip()
+        if not cleaned:
+            continue
+        pattern = rf"(?i)(?<!\w){re.escape(cleaned)}(?:s|t|'s)?(?!\w)"
+        if re.search(pattern, text):
+            return cleaned
+    return None
+
+
+def build_contextual_hook(
+    text: str,
+    primary_topic: str,
+    hook_templates: list[str] | tuple[str, ...] | None,
+) -> str | None:
+    """Select and fill an approved campaign hook template matched to clip context."""
+    if not hook_templates:
+        return None
+    lower = (text or "").lower()
+    topic_label = (primary_topic or "this health topic").lower()
+
+    def pick(prefix_hint: str) -> str:
+        for tmpl in hook_templates:
+            if prefix_hint.lower() in tmpl.lower():
+                return tmpl
+        return hook_templates[0]
+
+    if any(k in lower for k in ("how to", "step", "routine", "protocol", "make sure", "do this")):
+        template = pick("shows you how to")
+    elif any(k in lower for k in ("myth", "lie", "wrong", "scam", "toxic", "avoid", "problem", "harmful")):
+        template = pick("exposes")
+    elif any(k in lower for k in ("secret", "truth", "actually", "nobody talks", "surprising")):
+        template = pick("reveals")
+    elif any(k in lower for k in ("why", "because", "science", "research", "study", "works")):
+        template = pick("explains")
+    elif any(k in lower for k in ("tip", "habit", "benefit", "daily", "use", "try")):
+        template = pick("shares")
+    else:
+        template = pick("take on")
+
+    base = re.sub(r"\.\.\.\s*$", "", template).strip()
+    return f"{base} {topic_label}".strip()
+
+
+def _min_word_threshold(min_duration: float) -> int:
+    return 45 if min_duration >= 30.0 else max(18, int(round(min_duration * 1.4)))
+
+
+def detect_candidates(
+    segments: list[dict[str, Any]],
+    min_duration: float,
+    max_duration: float,
+    max_candidates: int,
+    campaign_id: str,
+    *,
+    blocked_keywords: list[str] | None = None,
+    hook_templates: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    min_segments = 3 if min_duration >= 25.0 else 2
+    min_words = _min_word_threshold(min_duration)
     scored: list[dict[str, Any]] = []
     for i in range(len(segments)):
         window: list[dict[str, Any]] = []
@@ -337,11 +427,21 @@ def detect_candidates(segments: list[dict[str, Any]], min_duration: float, max_d
             duration = window[-1]["end"] - window[0]["start"]
             if duration > max_duration:
                 break
-            if duration < min_duration or len(window) < 3:
+            if duration < min_duration or len(window) < min_segments:
+                continue
+            window_text = " ".join(str(item.get("text", "")) for item in window)
+            if contains_blocked_keyword(window_text, blocked_keywords):
                 continue
             candidate = score_window(window, min_duration, max_duration)
-            if candidate is None or candidate["word_count"] < 45:
+            if candidate is None or candidate["word_count"] < min_words:
                 continue
+            templated = build_contextual_hook(
+                str(candidate.get("transcript_excerpt", window_text)),
+                str(candidate.get("primary_topic", "")),
+                hook_templates,
+            )
+            if templated:
+                candidate["hook_idea"] = templated
             scored.append(candidate)
 
     scored.sort(key=lambda item: (-item["score"], abs(item["duration_seconds"] - 45.0), item["start_seconds"]))
@@ -505,8 +605,12 @@ def validate_gemini_candidates(
     max_duration: float,
     max_candidates: int,
     campaign_id: str,
+    *,
+    blocked_keywords: list[str] | None = None,
+    hook_templates: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate and normalize Gemini-proposed candidates against transcript segments."""
+    min_words = _min_word_threshold(min_duration)
     validated: list[dict[str, Any]] = []
     for raw in raw_candidates:
         try:
@@ -525,9 +629,11 @@ def validate_gemini_candidates(
         end = window[-1]["end"]
         duration = end - start
         text = " ".join(item["text"] for item in window).strip()
+        if contains_blocked_keyword(text, blocked_keywords):
+            continue
         tokens = words(text)
         token_count = len(tokens)
-        if token_count < 45:
+        if token_count < min_words:
             continue
 
         token_set = set(tokens)
@@ -547,6 +653,13 @@ def validate_gemini_candidates(
             primary_topic = sorted_topics[0][0] if sorted_topics else "General business discussion"
 
         hook_idea = str(raw.get("hook_idea") or "").strip()
+        if hook_templates:
+            templated = build_contextual_hook(text, primary_topic, hook_templates)
+            if not hook_idea or not any(
+                re.sub(r"\.\.\.\s*$", "", t).strip().lower() in hook_idea.lower()
+                for t in hook_templates
+            ):
+                hook_idea = templated or hook_idea
         if not hook_idea:
             hook_idea = HOOK_TEMPLATES.get(
                 primary_topic, "A practical business insight from the conversation"
@@ -648,6 +761,8 @@ def detect_candidates_with_fallback(
     *,
     api_key: str | None = None,
     model: str = DEFAULT_GEMINI_MODEL,
+    blocked_keywords: list[str] | None = None,
+    hook_templates: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str, str | None]:
     """Use Gemini ranking when GEMINI_API_KEY is available, falling back to heuristics."""
     resolved_key = (os.getenv("GEMINI_API_KEY", "") if api_key is None else api_key).strip()
@@ -658,6 +773,16 @@ def detect_candidates_with_fallback(
             prompt = build_gemini_prompt(
                 segments, min_duration, max_duration, max_candidates, campaign_id
             )
+            if blocked_keywords:
+                prompt = (
+                    f"EXCLUDED KEYWORDS (never select clips mentioning): {', '.join(blocked_keywords)}\n"
+                    + prompt
+                )
+            if hook_templates:
+                prompt = (
+                    f"REQUIRED HOOK TEMPLATES (use one matching clip context): {', '.join(hook_templates)}\n"
+                    + prompt
+                )
             raw_text = call_gemini_api(prompt, resolved_key, model=model)
             raw_candidates = parse_gemini_json(raw_text)
             selected = validate_gemini_candidates(
@@ -667,6 +792,8 @@ def detect_candidates_with_fallback(
                 max_duration,
                 max_candidates,
                 campaign_id,
+                blocked_keywords=blocked_keywords,
+                hook_templates=hook_templates,
             )
             if selected:
                 return selected, "gemini", None
@@ -676,7 +803,13 @@ def detect_candidates_with_fallback(
             print(f"WARNING: Gemini detection failed, falling back to heuristics: {fallback_reason}", file=sys.stderr)
 
     heuristic_candidates = detect_candidates(
-        segments, min_duration, max_duration, max_candidates, campaign_id
+        segments,
+        min_duration,
+        max_duration,
+        max_candidates,
+        campaign_id,
+        blocked_keywords=blocked_keywords,
+        hook_templates=hook_templates,
     )
     return heuristic_candidates, "heuristic", fallback_reason
 
@@ -685,15 +818,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--transcript", required=True, help="Path to Whisper transcript.json")
     parser.add_argument("--output-dir", required=True, help="Directory for candidate reports")
-    parser.add_argument("--min-duration", type=float, default=30.0)
-    parser.add_argument("--max-duration", type=float, default=60.0)
+    parser.add_argument("--min-duration", type=float, default=None)
+    parser.add_argument("--max-duration", type=float, default=None)
     parser.add_argument("--max-candidates", type=int, default=12)
     parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "first-press"))
+    parser.add_argument("--campaign-file", type=Path, default=None)
     parser.add_argument("--gemini-model", default=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
     parser.add_argument("--no-gemini", action="store_true", help="Disable Gemini API and use heuristic scoring only")
     args = parser.parse_args()
 
-    if args.min_duration <= 0 or args.max_duration <= args.min_duration:
+    rules = load_campaign_rules(args.campaign_id, args.campaign_file)
+    min_duration = args.min_duration if args.min_duration is not None else (rules.get("min_duration") or 30.0)
+    max_duration = args.max_duration if args.max_duration is not None else (rules.get("max_duration") or 60.0)
+
+    if min_duration <= 0 or max_duration <= min_duration:
         parser.error("Duration settings must satisfy 0 < min-duration < max-duration.")
     if args.max_candidates < 1:
         parser.error("max-candidates must be at least 1.")
@@ -702,15 +840,21 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     try:
         metadata, segments = load_segments(transcript_path)
+        if rules.get("english_only"):
+            lang = str(metadata.get("language") or "").strip().lower()
+            if lang and not lang.startswith("en"):
+                raise ValueError(f"Campaign {args.campaign_id} requires English-only transcripts (got {lang!r})")
         api_key = "" if args.no_gemini else os.getenv("GEMINI_API_KEY", "").strip()
         candidates, source, fallback_reason = detect_candidates_with_fallback(
             segments,
-            args.min_duration,
-            args.max_duration,
+            min_duration,
+            max_duration,
             args.max_candidates,
             args.campaign_id,
             api_key=api_key,
             model=args.gemini_model,
+            blocked_keywords=rules.get("blocked_keywords") or None,
+            hook_templates=rules.get("hook_templates") or None,
         )
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -734,7 +878,7 @@ def main() -> int:
         "detection_method": method_desc,
         "detection_source": source,
         "gemini_fallback_reason": fallback_reason,
-        "duration_constraints_seconds": {"minimum": args.min_duration, "maximum": args.max_duration},
+        "duration_constraints_seconds": {"minimum": min_duration, "maximum": max_duration},
         "candidate_count": len(candidates),
         "important_limitations": [
             "Scores are heuristic or AI-assisted ranking signals, not probabilities or guarantees of clip quality.",
@@ -759,7 +903,7 @@ def main() -> int:
     print("=== CLIPORBIT BUSINESS MOMENT DETECTION ===")
     print(f"Transcript segments analyzed: {len(segments)}")
     print(f"Candidate windows selected: {len(candidates)}")
-    print(f"Duration range: {args.min_duration:.0f}-{args.max_duration:.0f} seconds")
+    print(f"Duration range: {min_duration:.0f}-{max_duration:.0f} seconds")
     print(f"Method: {method_desc}")
     print("\n=== TOP CANDIDATES ===")
     for item in candidates:

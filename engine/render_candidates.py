@@ -258,19 +258,40 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
         "video_path":f"videos/{cid}.mp4","subtitle_path":f"subtitles/{cid}.srt","webvtt_path":f"subtitles/{cid}.vtt","ass_subtitle_path":f"subtitles/{cid}.ass",
         "poster_path":f"posters/{cid}.jpg","video_bytes":mp4.stat().st_size,"render_status":"passed","human_review_required":True}
 
+def _campaign_duration_bounds(campaign_id):
+    path=Path(__file__).resolve().parents[1]/"campaigns"/f"{campaign_id}.yaml"
+    if not path.is_file():
+        return None, None
+    try:
+        import yaml
+        cfg=yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return None, None
+    out=cfg.get("output") or {}
+    c_min=out.get("min_duration_seconds")
+    if c_min is None: c_min=out.get("minimum_duration_seconds")
+    c_max=out.get("max_duration_seconds")
+    if c_max is None: c_max=out.get("maximum_duration_seconds")
+    return (float(c_min) if c_min is not None else None), (float(c_max) if c_max is not None else None)
+
 def main():
     p=argparse.ArgumentParser()
     for arg in ("video","transcript","candidates","output-dir"): p.add_argument("--"+arg,required=True,type=Path)
     p.add_argument("--campaign-id",default=os.getenv("CAMPAIGN_ID","first-press")); p.add_argument("--width",type=int,default=1080)
     p.add_argument("--height",type=int,default=1920); p.add_argument("--fps",type=int,default=30); p.add_argument("--max-candidates",type=int,default=12)
-    p.add_argument("--min-duration",type=float,default=30); p.add_argument("--max-duration",type=float,default=60)
+    p.add_argument("--min-duration",type=float,default=None); p.add_argument("--max-duration",type=float,default=None)
     a=p.parse_args()
+    c_min, c_max = _campaign_duration_bounds(a.campaign_id)
+    min_dur = a.min_duration if a.min_duration is not None else (c_min if c_min is not None else 30.0)
+    max_dur = a.max_duration if a.max_duration is not None else (c_max if c_max is not None else 60.0)
+    if c_min is not None and min_dur < c_min:
+        p.error(f"min-duration {min_dur:g}s is below campaign minimum {c_min:g}s")
     for exe in ("ffmpeg","ffprobe"):
         if not shutil.which(exe): p.error(f"{exe} required")
     for f in (a.video,a.transcript,a.candidates):
         if not f.is_file() or not f.stat().st_size: p.error(f"missing or empty input: {f}")
     if not 1<=a.max_candidates<=12: p.error("max-candidates must be 1-12")
-    if not 3<=a.min_duration<=a.max_duration<=180: p.error("duration bounds must satisfy 3 <= min <= max <= 180 seconds")
+    if not 3<=min_dur<=max_dur<=180: p.error("duration bounds must satisfy 3 <= min <= max <= 180 seconds")
     tr=json.loads(a.transcript.read_text()); report=json.loads(a.candidates.read_text()); words=words_from(tr)
     if not words: p.error("transcript has no word-level timestamps")
     meta=probe(a.video); duration=float(meta.get("format",{}).get("duration",0) or 0)
@@ -278,12 +299,12 @@ def main():
     clips=[]; errors=[]; candidates=report.get("candidates",[])[:a.max_candidates]; a.output_dir.mkdir(parents=True,exist_ok=True)
     for c in candidates:
         try:
-            item=render(a.video,c,words,a.output_dir,duration,a.width,a.height,a.fps,a.min_duration,a.max_duration); clips.append(item)
+            item=render(a.video,c,words,a.output_dir,duration,a.width,a.height,a.fps,min_dur,max_dur); clips.append(item)
             print(f"RENDERED {item['candidate_id']} | {item['duration_seconds']}s | {item['video_bytes']:,} bytes")
         except Exception as e:
             errors.append({"candidate_id":c.get("candidate_id"),"error":str(e)}); print(f"RENDER ERROR {c.get('candidate_id')}: {e}",file=sys.stderr)
     manifest={"schema_version":1,"campaign_id":a.campaign_id,"source_run_id":os.getenv("GITHUB_RUN_ID",""),
-        "source_file":a.video.name,"source_duration_seconds":duration,"output":{"width":a.width,"height":a.height,"fps":a.fps,"minimum_duration_seconds":a.min_duration,"maximum_duration_seconds":a.max_duration},
+        "source_file":a.video.name,"source_duration_seconds":duration,"output":{"width":a.width,"height":a.height,"fps":a.fps,"minimum_duration_seconds":min_dur,"maximum_duration_seconds":max_dur},
         "candidate_count":len(candidates),"rendered_count":len(clips),"failed_count":len(errors),
         "status":"HUMAN_REVIEW_REQUIRED","automatic_publishing":False,"clips":clips,"errors":errors}
     (a.output_dir/"manifest.json").write_text(json.dumps(manifest,indent=2))

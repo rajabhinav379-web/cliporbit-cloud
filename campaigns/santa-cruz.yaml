@@ -1,0 +1,131 @@
+schema_version: 1
+
+campaign:
+  id: santa-cruz
+  name: Santa Cruz Medicinals
+  marketplace: content-rewards
+  active: true
+
+source:
+  provider: youtube
+  official_sources_only: true
+  external_footage_allowed: false
+  approved_channel: "https://www.youtube.com/@santacruzmedicinalss"
+  recent_videos_only: true
+  approved_urls:
+    - "https://youtu.be/GayOgc2OYbw"
+    - "https://youtu.be/xYm4xqy3IFE"
+    - "https://youtu.be/8tP2WXyK9u8"
+    - "https://youtu.be/x_OwomRHyBY"
+
+platforms:
+  instagram:
+    enabled: true
+    handle: "@santacruzmedicinals"
+  youtube:
+    enabled: true
+    handle: "@santacruzmedicinalss"
+    channel_id: ""
+  tiktok:
+    enabled: true
+    handle: "@santacruzmedicinals"
+
+content:
+  language: en
+  english_only: true
+  tone: punchy
+  one_clear_business_lesson: true
+  memes_allowed: false
+  clickbait_allowed: false
+  profanity_allowed: false
+  comments_allowed: false
+  split_screen_allowed: false
+  gameplay_or_sports_overlays_allowed: false
+  third_party_watermarks_allowed: false
+  blocked_keywords:
+    - "Epstein"
+    - "Palm Beach Pete"
+    - "David Bar"
+    - "Schlat"
+    - "Fish Fight"
+    - "Goatis"
+  hook_templates:
+    - "Santa Cruz’s take on..."
+    - "Santa Cruz explains..."
+    - "Santa Cruz shares..."
+    - "Santa Cruz shows you how to..."
+    - "Santa Cruz reveals..."
+    - "Santa Cruz exposes..."
+
+requirements:
+  minimum_tier1_audience_percent: 40
+  minimum_engagement_percent: 0.20
+  visible_likes_required: true
+  minimum_post_lifetime_days: 30
+  demographics_required: true
+  paid_boost_allowed: false
+
+caption:
+  language: en
+  style: short_punchy
+  client_tags_required: false
+  required_client_tags: []
+  required_hashtags:
+    - "#santacruzmedicinals"
+    - "#vitaclips"
+  strip_urls: true
+  blocked_domains:
+    - "santacruzpaleo.com"
+  blocked_promo_codes:
+    - "VC10"
+  links_and_codes_in_bio_only: true
+  episode_cta_text: "Link and code in bio."
+  advertising_disclosure_text: "#ad"
+  episode_cta: confirmed
+  advertising_disclosure: confirmed
+
+submission:
+  method: whop
+  method_confirmed: false
+  approval_required: true
+
+output:
+  width: 1080
+  height: 1920
+  fps: 30
+  video_codec: libx264
+  audio_codec: aac
+  min_duration_seconds: 15
+  minimum_duration_seconds: 15
+  maximum_duration_seconds: 60
+  clean_framing_only: true
+  split_screen_allowed: false
+  watermarks_allowed: false
+
+storage:
+  location: runner_temp
+  persistent_video_storage: false
+  cleanup_after_processing: true
+
+publishing:
+  enabled: true
+  live_publish_requires_workflow_confirmation: true
+  youtube_privacy_status: public
+  facebook_graph_api_version: ""
+  instagram_graph_api_version: "v22.0"
+  destinations:
+    youtube:
+      enabled: true
+      publisher_channel_id: "UC2_CND63-ZT9BSfbRfOUvaw"
+      note: Confirm the creator-owned channel ID before live uploads.
+    instagram:
+      enabled: true
+      note: Instagram Reels publishing enabled via Meta Graph API v22.0 after owner approval.
+    facebook:
+      enabled: false
+      note: Facebook is disabled unless explicitly authorized by the campaign brief.
+
+safety:
+  automatic_commenting: false
+  automatic_publishing: false
+  human_approval_required: true

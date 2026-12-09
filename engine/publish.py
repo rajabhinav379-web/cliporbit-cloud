@@ -75,12 +75,106 @@ def ffprobe(path):
     a=next((x for x in d.get("streams",[]) if x.get("codec_type")=="audio"),None)
     return {"duration":float(d.get("format",{}).get("duration",0) or 0),"width":int(v.get("width",0) or 0),"height":int(v.get("height",0) or 0),"audio":bool(a)}
 
+def sanitize_caption(text: str, campaign: dict[str, Any]) -> str:
+    """Strip URLs, blocked domains, and promo codes when campaign restricts them to bio."""
+    cap = campaign.get("caption", {})
+    out = str(text or "")
+    strip_urls = bool(cap.get("strip_urls") or cap.get("links_and_codes_in_bio_only"))
+    blocked_domains = [str(d).strip() for d in (cap.get("blocked_domains") or []) if str(d).strip()]
+    blocked_codes = [str(c).strip() for c in (cap.get("blocked_promo_codes") or []) if str(c).strip()]
+
+    if strip_urls:
+        out = re.sub(r"https?://\S+", "", out, flags=re.IGNORECASE)
+        out = re.sub(r"\bwww\.\S+", "", out, flags=re.IGNORECASE)
+        out = re.sub(
+            r"(?<![@#\w])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|net|org|io|co|ly|me|shop|store)\b(?:/\S*)?",
+            "",
+            out,
+            flags=re.IGNORECASE,
+        )
+
+    for domain in blocked_domains:
+        out = re.sub(
+            rf"(?:https?://)?(?:www\.)?{re.escape(domain)}(?:/\S*)?",
+            "",
+            out,
+            flags=re.IGNORECASE,
+        )
+
+    for code in blocked_codes:
+        out = re.sub(
+            rf"(?i)\b(?:use\s+(?:promo\s+)?code|promo\s+code|code)\s*[:=-]?\s*{re.escape(code)}\b",
+            "",
+            out,
+        )
+        out = re.sub(rf"(?i)(?<!\w){re.escape(code)}(?!\w)", "", out)
+
+    cleaned_lines = []
+    for line in out.splitlines():
+        compact = re.sub(r"[ \t]{2,}", " ", line).strip()
+        compact = re.sub(r"\s+([,.;!?])", r"\1", compact).strip()
+        if compact:
+            cleaned_lines.append(compact)
+    return "\n\n".join(cleaned_lines)
+
+
+def enforce_required_hashtags(text: str, campaign: dict[str, Any], *, max_len: int = 4900) -> str:
+    """Ensure all campaign-mandated hashtags are present in the final caption."""
+    cap = campaign.get("caption", {})
+    required = []
+    for raw in cap.get("required_hashtags") or []:
+        tag = str(raw).strip()
+        if not tag:
+            continue
+        if not tag.startswith("#"):
+            tag = f"#{tag}"
+        if tag not in required:
+            required.append(tag)
+
+    base = str(text or "").strip()
+    if not required:
+        return base[:max_len]
+
+    lower_base = base.lower()
+    missing = [
+        tag for tag in required
+        if not re.search(rf"(?i)(?<!\w){re.escape(tag)}(?!\w)", lower_base)
+    ]
+    if not missing:
+        return base[:max_len]
+
+    suffix = " ".join(missing)
+    if not base:
+        return suffix[:max_len]
+    separator = "\n\n"
+    room = max_len - len(separator) - len(suffix)
+    if room <= 0:
+        return suffix[:max_len]
+    return f"{base[:room].rstrip()}{separator}{suffix}"
+
+
+def _find_blocked_keyword(text: str, campaign: dict[str, Any]) -> str | None:
+    blocked = campaign.get("content", {}).get("blocked_keywords") or []
+    for kw in blocked:
+        cleaned = str(kw).strip()
+        if not cleaned:
+            continue
+        if re.search(rf"(?i)(?<!\w){re.escape(cleaned)}(?:s|t|'s)?(?!\w)", text):
+            return cleaned
+    return None
+
+
 def metadata(clip,campaign):
     cap=campaign.get("caption",{})
-    title=re.sub(r"\s+"," ",str(clip.get("hook_idea") or clip.get("title") or clip["candidate_id"])).strip()[:95]
-    pieces=[str(clip.get("transcript_excerpt","")).strip(),str(cap.get("episode_cta_text","")).strip(),
+    raw_title=re.sub(r"\s+"," ",str(clip.get("hook_idea") or clip.get("title") or clip["candidate_id"])).strip()
+    title=sanitize_caption(raw_title,campaign).replace("\n"," ").strip()[:95]
+    excerpt=str(clip.get("transcript_excerpt","")).strip()
+    if cap.get("style")=="short_punchy" and len(excerpt)>220:
+        excerpt=excerpt[:217].rstrip()+"..."
+    pieces=[excerpt,str(cap.get("episode_cta_text","")).strip(),
       str(cap.get("advertising_disclosure_text","")).strip()," ".join(map(str,cap.get("required_client_tags",[])))]
-    return title,"\n\n".join(x for x in pieces if x)[:4900]
+    body=sanitize_caption("\n\n".join(x for x in pieces if x),campaign)
+    return title,enforce_required_hashtags(body,campaign,max_len=4900)
 
 def upload_youtube(path,title,description,campaign):
     try:
@@ -385,29 +479,42 @@ def upload_github_release_asset(
 
 
 def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
-    """Build an Instagram Reels caption with tags, disclosure, and topic hashtags."""
+    """Build an Instagram Reels caption with tags, disclosure, and mandatory hashtags."""
     cap = campaign.get("caption", {})
     tags = " ".join(str(x).strip() for x in (cap.get("required_client_tags") or []) if str(x).strip())
+    hashtags: list[str] = []
+    for req_tag in cap.get("required_hashtags") or []:
+        t = str(req_tag).strip()
+        if t and not t.startswith("#"):
+            t = f"#{t}"
+        if t and t.lower() not in {h.lower() for h in hashtags}:
+            hashtags.append(t)
+
     raw_topics = list(clip.get("topic_tags") or [])
     if clip.get("primary_topic") and clip["primary_topic"] not in raw_topics:
         raw_topics.insert(0, clip["primary_topic"])
-    hashtags: list[str] = []
     for topic in raw_topics:
         slug = re.sub(r"[^A-Za-z0-9]+", "", str(topic).title())
-        if slug and f"#{slug}" not in hashtags:
+        if slug and f"#{slug}".lower() not in {h.lower() for h in hashtags}:
             hashtags.append(f"#{slug}")
     for default_tag in ("#Reels", "#Podcast", "#Business"):
-        if default_tag not in hashtags:
+        if default_tag.lower() not in {h.lower() for h in hashtags}:
             hashtags.append(default_tag)
+
+    excerpt = str(clip.get("transcript_excerpt") or "").strip()
+    if cap.get("style") == "short_punchy" and len(excerpt) > 220:
+        excerpt = excerpt[:217].rstrip() + "..."
+
     pieces = [
         str(clip.get("hook_idea") or clip.get("title") or "").strip(),
-        str(clip.get("transcript_excerpt") or "").strip(),
+        excerpt,
         str(cap.get("episode_cta_text") or "").strip(),
         str(cap.get("advertising_disclosure_text") or "").strip(),
         tags,
         " ".join(hashtags[:6]),
     ]
-    return "\n\n".join(x for x in pieces if x)[:2200]
+    cleaned = sanitize_caption("\n\n".join(x for x in pieces if x), campaign)
+    return enforce_required_hashtags(cleaned, campaign, max_len=2200)
 
 
 def _normalize_video_for_instagram(src: Path, work_dir: Path) -> Path:
@@ -723,13 +830,20 @@ def main():
       if campaign.get("publishing",{}).get("enabled") is not True:issues.append("Campaign publishing integration disabled")
       if "youtube" in platforms and not campaign.get("publishing",{}).get("destinations",{}).get("youtube",{}).get("publisher_channel_id"):issues.append("Publishing YouTube channel ID not configured")
       for clip in selected:
+        blocked_hit=_find_blocked_keyword(
+          " ".join([str(clip.get("title","")),str(clip.get("hook_idea","")),str(clip.get("transcript_excerpt",""))]),
+          campaign,
+        )
+        if blocked_hit:
+          issues.append(f"{clip['candidate_id']} contains blocked campaign keyword: {blocked_hit}")
         video=a.package/clip["video_path"]
         if not video.is_file():issues.append(f"{clip['candidate_id']} MP4 missing");continue
         m=ffprobe(video)
         if (m["width"],m["height"])!=(1080,1920):issues.append(f"{clip['candidate_id']} must be 1080x1920")
         if not m["audio"]:issues.append(f"{clip['candidate_id']} has no audio")
-        minimum=float(campaign.get("output",{}).get("minimum_duration_seconds",30))
-        maximum=float(campaign.get("output",{}).get("maximum_duration_seconds",60))
+        out_cfg=campaign.get("output",{})
+        minimum=float(out_cfg.get("min_duration_seconds") if out_cfg.get("min_duration_seconds") is not None else out_cfg.get("minimum_duration_seconds",30))
+        maximum=float(out_cfg.get("max_duration_seconds") if out_cfg.get("max_duration_seconds") is not None else out_cfg.get("maximum_duration_seconds",60))
         if not minimum<=m["duration"]<=maximum:issues.append(f"{clip['candidate_id']} duration outside campaign limits {minimum:g}-{maximum:g}s")
       report={"campaign_id":cid,"source_run_id":str(a.source_run_id),"candidate_ids":ids,"platforms":platforms,
         "mode":"LIVE" if a.publish_live else "DRY_RUN","blocked":bool(issues),"issues":issues,"uploads":[]}

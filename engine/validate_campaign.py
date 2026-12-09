@@ -30,9 +30,19 @@ def main():
     for name in names: require(isinstance(cfg.get(name), dict), f"Missing/invalid section: {name}")
     c, s, platforms, content, req, caption, submission, out, storage, pub, safety = [cfg[x] for x in names]
     require(c.get("id") == cid and c.get("active") is True, "Campaign ID mismatch or inactive")
-    require(s.get("provider") == "dropbox" and s.get("official_folder_only") is True, "Only authorized Dropbox source folders are supported")
+    provider = s.get("provider")
+    if provider == "dropbox":
+        require(s.get("official_folder_only") is True, "Only authorized Dropbox source folders are supported")
+        require(isinstance(s.get("secret_name"), str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", s["secret_name"]), "Invalid Dropbox secret name")
+    elif provider == "youtube":
+        require(s.get("official_sources_only") is True, "Only authorized YouTube campaign sources are supported")
+        approved_urls = s.get("approved_urls")
+        approved_channel = str(s.get("approved_channel") or "").strip()
+        require(isinstance(approved_urls, list) and all(isinstance(u, str) and u.startswith("https://") for u in approved_urls), "Invalid YouTube approved_urls")
+        require(bool(approved_urls) or approved_channel.startswith("https://"), "At least one approved YouTube URL or channel is required")
+    else:
+        fail(f"Unsupported source provider: {provider!r}")
     require(s.get("external_footage_allowed") is False, "External footage must remain disabled")
-    require(isinstance(s.get("secret_name"), str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", s["secret_name"]), "Invalid Dropbox secret name")
     enabled = []
     for name in ("instagram", "youtube", "tiktok"):
         block = platforms.get(name)
@@ -53,8 +63,8 @@ def main():
     for key in ("width", "height", "fps"):
         require(isinstance(out.get(key), int) and out[key] > 0, f"Invalid output {key}")
     require(out.get("width") == 1080 and out.get("height") == 1920, "Output must be 1080x1920")
-    minimum = out.get("minimum_duration_seconds", 30)
-    maximum = out.get("maximum_duration_seconds", 60)
+    minimum = out.get("min_duration_seconds") if out.get("min_duration_seconds") is not None else out.get("minimum_duration_seconds", 30)
+    maximum = out.get("max_duration_seconds") if out.get("max_duration_seconds") is not None else out.get("maximum_duration_seconds", 60)
     require(is_number(minimum) and is_number(maximum) and 3 <= minimum <= maximum <= 180, "Invalid clip duration limits")
     require(storage.get("persistent_video_storage") is False and storage.get("cleanup_after_processing") is True, "Temporary runner storage and cleanup must remain enabled")
     require(safety.get("automatic_publishing") is False and safety.get("automatic_commenting") is False and safety.get("human_approval_required") is True, "Publishing/commenting must remain manual")
@@ -77,7 +87,10 @@ def main():
     print("===== CLIPORBIT CAMPAIGN VALIDATION PASSED =====")
     print(f"Campaign: {cid}")
     print(f"Content platforms in brief: {', '.join(enabled)}")
-    print(f"Dropbox secret: {s['secret_name']}")
+    if provider == "dropbox":
+        print(f"Dropbox secret: {s['secret_name']}")
+    else:
+        print(f"YouTube channel: {s.get('approved_channel', '')} | approved URLs: {len(s.get('approved_urls') or [])}")
     print(f"Audience: {audience}% | engagement: {engagement}%")
     print(f"Output: {out['width']}x{out['height']} @ {out['fps']} FPS")
     print("Temporary cloud storage | human review required | automatic publishing/comments disabled")

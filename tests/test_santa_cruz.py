@@ -1,0 +1,236 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import engine.detect_moments as detector
+import engine.publish as publisher
+import engine.render_candidates as renderer
+
+SANTA_CRUZ_BLOCKED = [
+    "Epstein",
+    "Palm Beach Pete",
+    "David Bar",
+    "Schlat",
+    "Fish Fight",
+    "Goatis",
+]
+
+SANTA_CRUZ_HOOKS = [
+    "Santa Cruz’s take on...",
+    "Santa Cruz explains...",
+    "Santa Cruz shares...",
+    "Santa Cruz shows you how to...",
+    "Santa Cruz reveals...",
+    "Santa Cruz exposes...",
+]
+
+
+def _santa_cruz_campaign() -> dict:
+    return {
+        "campaign": {"id": "santa-cruz", "name": "Santa Cruz Medicinals"},
+        "content": {
+            "english_only": True,
+            "blocked_keywords": SANTA_CRUZ_BLOCKED,
+            "hook_templates": SANTA_CRUZ_HOOKS,
+        },
+        "caption": {
+            "style": "short_punchy",
+            "required_client_tags": [],
+            "required_hashtags": ["#santacruzmedicinals", "#vitaclips"],
+            "strip_urls": True,
+            "blocked_domains": ["santacruzpaleo.com"],
+            "blocked_promo_codes": ["VC10"],
+            "links_and_codes_in_bio_only": True,
+            "episode_cta_text": "Link and code in bio.",
+            "advertising_disclosure_text": "#ad",
+        },
+        "output": {
+            "width": 1080,
+            "height": 1920,
+            "fps": 30,
+            "min_duration_seconds": 15,
+            "minimum_duration_seconds": 15,
+            "maximum_duration_seconds": 60,
+        },
+    }
+
+
+def _make_segments(start: float, count: int, seg_len: float, text: str) -> list[dict]:
+    segs = []
+    for i in range(count):
+        s = start + i * seg_len
+        e = s + seg_len
+        segs.append(
+            {
+                "source_index": i,
+                "start": s,
+                "end": e,
+                "text": text,
+                "words": [
+                    {"text": w, "start": s + j * 0.25, "end": s + j * 0.25 + 0.2, "probability": 0.95}
+                    for j, w in enumerate(text.split())
+                ],
+            }
+        )
+    return segs
+
+
+class SantaCruzConfigFileTests(unittest.TestCase):
+    def test_santa_cruz_yaml_contains_all_brief_requirements(self):
+        yaml_path = ROOT / "campaigns" / "santa-cruz.yaml"
+        self.assertTrue(yaml_path.is_file())
+        text = yaml_path.read_text(encoding="utf-8")
+
+        for url in (
+            "https://youtu.be/GayOgc2OYbw",
+            "https://youtu.be/xYm4xqy3IFE",
+            "https://youtu.be/8tP2WXyK9u8",
+            "https://youtu.be/x_OwomRHyBY",
+            "https://www.youtube.com/@santacruzmedicinalss",
+        ):
+            self.assertIn(url, text)
+
+        self.assertIn("min_duration_seconds: 15", text)
+        self.assertIn("english_only: true", text)
+        self.assertIn("split_screen_allowed: false", text)
+        self.assertIn("third_party_watermarks_allowed: false", text)
+        self.assertIn("automatic_publishing: false", text)
+
+        for kw in SANTA_CRUZ_BLOCKED:
+            self.assertIn(kw, text)
+        for hook in SANTA_CRUZ_HOOKS:
+            self.assertIn(hook, text)
+
+        self.assertIn("#santacruzmedicinals", text)
+        self.assertIn("#vitaclips", text)
+        self.assertIn("santacruzpaleo.com", text)
+        self.assertIn("VC10", text)
+
+
+class SantaCruzEnforcementTests(unittest.TestCase):
+    def test_15_second_floor_in_detector_and_renderer(self):
+        clean_text = (
+            "Here is how we build clean daily hydration product workflows "
+            "with real unit economics and customer satisfaction."
+        )
+        # 2 segments * 8s = 16s (>= 15s floor)
+        segs_16s = _make_segments(0.0, 2, 8.0, clean_text)
+        cands = detector.detect_candidates(
+            segs_16s,
+            15.0,
+            60.0,
+            5,
+            "santa-cruz",
+            blocked_keywords=SANTA_CRUZ_BLOCKED,
+            hook_templates=SANTA_CRUZ_HOOKS,
+        )
+        self.assertEqual(len(cands), 1)
+        self.assertGreaterEqual(cands[0]["duration_seconds"], 15.0)
+        self.assertTrue(cands[0]["candidate_id"].startswith("CO-SANTA-CRUZ-"))
+        self.assertTrue(cands[0]["hook_idea"].startswith("Santa Cruz"))
+
+        # 2 segments * 6s = 12s (< 15s floor) must be excluded
+        segs_12s = _make_segments(0.0, 2, 6.0, clean_text)
+        cands_short = detector.detect_candidates(
+            segs_12s,
+            15.0,
+            60.0,
+            5,
+            "santa-cruz",
+            blocked_keywords=SANTA_CRUZ_BLOCKED,
+            hook_templates=SANTA_CRUZ_HOOKS,
+        )
+        self.assertEqual(cands_short, [])
+
+        # Renderer enforces 15s minimum duration cleanly
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "source.mp4"
+            src.write_bytes(b"video")
+            with patch.object(
+                renderer,
+                "probe",
+                return_value={"format": {"duration": "20.0"}, "streams": [{"codec_type": "audio"}]},
+            ):
+                with self.assertRaises(ValueError):
+                    renderer.render(
+                        src,
+                        {"candidate_id": "CO-SANTA-CRUZ-001", "start_seconds": 0.0, "end_seconds": 12.0},
+                        segs_12s[0]["words"],
+                        Path(td) / "out",
+                        20.0,
+                        1080,
+                        1920,
+                        30,
+                        minimum=15.0,
+                        maximum=60.0,
+                    )
+
+    def test_banned_keyword_filtering_across_detector_and_publisher(self):
+        base_text = (
+            "We explain customer experience, unit economics, automation workflows, "
+            "and what we learned about daily product quality."
+        )
+        for kw in SANTA_CRUZ_BLOCKED:
+            dirty_segs = _make_segments(0.0, 2, 8.0, f"{base_text} Mentioning {kw.lower()} here.")
+            cands = detector.detect_candidates(
+                dirty_segs,
+                15.0,
+                60.0,
+                5,
+                "santa-cruz",
+                blocked_keywords=SANTA_CRUZ_BLOCKED,
+                hook_templates=SANTA_CRUZ_HOOKS,
+            )
+            self.assertEqual(cands, [], f"Blocked keyword {kw!r} should be filtered by heuristic detector")
+
+            gemini_cands = detector.validate_gemini_candidates(
+                [{"start_seconds": 0.0, "end_seconds": 16.0, "score": 95}],
+                dirty_segs,
+                15.0,
+                60.0,
+                5,
+                "santa-cruz",
+                blocked_keywords=SANTA_CRUZ_BLOCKED,
+                hook_templates=SANTA_CRUZ_HOOKS,
+            )
+            self.assertEqual(gemini_cands, [], f"Blocked keyword {kw!r} should be filtered by Gemini validator")
+
+            self.assertIsNotNone(
+                publisher._find_blocked_keyword(f"Clip about {kw}", _santa_cruz_campaign())
+            )
+
+    def test_caption_sanitizer_strips_urls_and_promo_codes_and_enforces_hashtags(self):
+        campaign = _santa_cruz_campaign()
+        clip = {
+            "candidate_id": "CO-SANTA-CRUZ-001",
+            "hook_idea": "Santa Cruz explains hydration https://santacruzpaleo.com/electrolytes",
+            "transcript_excerpt": (
+                "Check out http://example.com or santacruzpaleo.com and use promo code VC10 "
+                "for 10% off electrolytes today!"
+            ),
+            "primary_topic": "Electrolytes",
+            "topic_tags": ["Electrolytes"],
+        }
+
+        title, yt_desc = publisher.metadata(clip, campaign)
+        ig_desc = publisher.instagram_caption(clip, campaign)
+
+        for text in (title, yt_desc, ig_desc):
+            self.assertNotIn("http://", text.lower())
+            self.assertNotIn("https://", text.lower())
+            self.assertNotIn("santacruzpaleo.com", text.lower())
+            self.assertNotIn("example.com", text.lower())
+            self.assertNotIn("vc10", text.lower())
+
+        for desc in (yt_desc, ig_desc):
+            self.assertIn("#santacruzmedicinals", desc)
+            self.assertIn("#vitaclips", desc)
+
+
+if __name__ == "__main__":
+    unittest.main()
