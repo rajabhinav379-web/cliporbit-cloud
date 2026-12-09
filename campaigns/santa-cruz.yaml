@@ -86,7 +86,7 @@ caption:
 
 submission:
   method: whop
-  method_confirmed: false
+  method_confirmed: true
   approval_required: true
 
 output:
