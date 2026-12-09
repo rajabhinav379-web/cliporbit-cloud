@@ -75,11 +75,15 @@ publishing:
   live_publish_requires_workflow_confirmation: true
   youtube_privacy_status: public
   facebook_graph_api_version: ""
+  instagram_graph_api_version: "v27.0"
   destinations:
     youtube:
       enabled: true
       publisher_channel_id: "UC2_CND63-ZT9BSfbRfOUvaw"
       note: Confirm the creator-owned channel ID before live uploads.
+    instagram:
+      enabled: true
+      note: Instagram Reels publishing enabled for First Press via Meta Graph API v27.0 after owner approval.
     facebook:
       enabled: false
       note: Facebook is not included in the currently recorded First Press destination terms. Enable only after written permission.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dry-run or publish explicitly approved and eligible ClipOrbit videos."""
 from __future__ import annotations
-import argparse, base64, json, os, re, subprocess, sys, urllib.error, urllib.request
+import argparse, base64, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -131,6 +131,228 @@ def upload_facebook(path,title,description,campaign):
     if finish.json().get("success") is not True:raise RuntimeError("Meta publishing phase was not confirmed")
     return {"video_id":vid,"status":"publish_requested","note":"Check Page content for final processing status"}
 
+INSTAGRAM_GRAPH_API_VERSION = "v27.0"
+INSTAGRAM_POLL_INTERVAL_SECONDS = 15.0
+INSTAGRAM_MAX_WAIT_SECONDS = 300.0
+
+
+def _publish_secrets() -> list[str]:
+    return [
+        os.getenv(k, "").strip()
+        for k in (
+            "GITHUB_TOKEN",
+            "YOUTUBE_CLIENT_SECRET",
+            "YOUTUBE_REFRESH_TOKEN",
+            "FACEBOOK_PAGE_ACCESS_TOKEN",
+            "INSTAGRAM_ACCESS_TOKEN",
+            "TELEGRAM_BOT_TOKEN",
+            "TELEGRAM_CHAT_ID",
+        )
+        if os.getenv(k, "").strip()
+    ]
+
+
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    data: bytes | None = None,
+    timeout: int = 60,
+    secrets: list[str] | None = None,
+) -> dict[str, Any]:
+    req_headers = {"User-Agent": "ClipOrbit-Studio"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data, method=method, headers=req_headers)
+    secret_list = secrets if secrets is not None else _publish_secrets()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        safe_body = redact_secrets(body, secret_list)[:300]
+        raise RuntimeError(f"HTTP {exc.code} from {urllib.parse.urlparse(url).netloc}: {safe_body}") from None
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        safe_err = redact_secrets(exc, secret_list)[:200]
+        raise RuntimeError(
+            f"HTTP error ({type(exc).__name__}) calling {urllib.parse.urlparse(url).netloc}: {safe_err}"
+        ) from None
+
+
+def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
+    """Build an Instagram Reels caption with tags, disclosure, and topic hashtags."""
+    cap = campaign.get("caption", {})
+    tags = " ".join(str(x).strip() for x in (cap.get("required_client_tags") or []) if str(x).strip())
+    raw_topics = list(clip.get("topic_tags") or [])
+    if clip.get("primary_topic") and clip["primary_topic"] not in raw_topics:
+        raw_topics.insert(0, clip["primary_topic"])
+    hashtags: list[str] = []
+    for topic in raw_topics:
+        slug = re.sub(r"[^A-Za-z0-9]+", "", str(topic).title())
+        if slug and f"#{slug}" not in hashtags:
+            hashtags.append(f"#{slug}")
+    for default_tag in ("#Reels", "#Podcast", "#Business"):
+        if default_tag not in hashtags:
+            hashtags.append(default_tag)
+    pieces = [
+        str(clip.get("hook_idea") or clip.get("title") or "").strip(),
+        str(clip.get("transcript_excerpt") or "").strip(),
+        str(cap.get("episode_cta_text") or "").strip(),
+        str(cap.get("advertising_disclosure_text") or "").strip(),
+        tags,
+        " ".join(hashtags[:6]),
+    ]
+    return "\n\n".join(x for x in pieces if x)[:2200]
+
+
+def upload_instagram(
+    path: Path,
+    title: str,
+    description: str,
+    campaign: dict[str, Any],
+    *,
+    video_url: str | None = None,
+    poll_interval: float = INSTAGRAM_POLL_INTERVAL_SECONDS,
+    max_wait_seconds: float = INSTAGRAM_MAX_WAIT_SECONDS,
+    sleep_fn: Any = time.sleep,
+) -> dict[str, Any]:
+    """Publish a Reel via Meta Instagram Graph API v27.0 3-step container flow."""
+    ig_account_id = os.environ.get("INSTAGRAM_BUSINESS_ACCOUNT_ID", "").strip()
+    token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
+    if not ig_account_id or not token:
+        raise RuntimeError("Missing INSTAGRAM_BUSINESS_ACCOUNT_ID or INSTAGRAM_ACCESS_TOKEN")
+
+    version = str(
+        campaign.get("publishing", {}).get("instagram_graph_api_version") or INSTAGRAM_GRAPH_API_VERSION
+    ).strip()
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+", version):
+        raise ValueError("Invalid Instagram Graph API version")
+
+    secrets = _publish_secrets()
+    if token not in secrets:
+        secrets.append(token)
+
+    graph_base = f"https://graph.facebook.com/{version}"
+    caption_text = (description or title).strip()[:2200]
+    create_url = f"{graph_base}/{ig_account_id}/media"
+
+    public_url = str(video_url or "").strip()
+    if public_url:
+        if not public_url.startswith("https://"):
+            raise ValueError("Instagram public video_url must use HTTPS")
+        create_payload = urllib.parse.urlencode(
+            {
+                "media_type": "REELS",
+                "video_url": public_url,
+                "caption": caption_text,
+                "share_to_feed": "true",
+                "access_token": token,
+            }
+        ).encode("utf-8")
+        container_resp = _http_json(
+            create_url,
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data=create_payload,
+            timeout=60,
+            secrets=secrets,
+        )
+        container_id = str(container_resp.get("id", "")).strip()
+        if not container_id:
+            raise RuntimeError("Instagram media container creation returned no container ID")
+    else:
+        if not path.is_file() or path.stat().st_size <= 0:
+            raise ValueError(f"Instagram upload video missing or empty: {path}")
+        file_size = path.stat().st_size
+        create_payload = urllib.parse.urlencode(
+            {
+                "media_type": "REELS",
+                "upload_type": "resumable",
+                "caption": caption_text,
+                "share_to_feed": "true",
+                "access_token": token,
+            }
+        ).encode("utf-8")
+        container_resp = _http_json(
+            create_url,
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data=create_payload,
+            timeout=60,
+            secrets=secrets,
+        )
+        container_id = str(container_resp.get("id", "")).strip()
+        if not container_id:
+            raise RuntimeError("Instagram resumable container creation returned no container ID")
+        rupload_uri = str(container_resp.get("uri") or "").strip()
+        if not rupload_uri.startswith("https://"):
+            rupload_uri = f"https://rupload.facebook.com/ig-api-upload/{version}/{container_id}"
+        video_bytes = path.read_bytes()
+        upload_resp = _http_json(
+            rupload_uri,
+            method="POST",
+            headers={
+                "Authorization": f"OAuth {token}",
+                "offset": "0",
+                "file_size": str(file_size),
+                "Content-Type": "application/octet-stream",
+            },
+            data=video_bytes,
+            timeout=900,
+            secrets=secrets,
+        )
+        if upload_resp.get("success") is False:
+            raise RuntimeError("Instagram resumable binary upload was rejected")
+
+    # Step 2: Poll container processing status until FINISHED
+    status_url = f"{graph_base}/{container_id}?fields=status_code"
+    started = time.monotonic()
+    while True:
+        status_resp = _http_json(
+            status_url,
+            method="GET",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            timeout=30,
+            secrets=secrets,
+        )
+        status_code = str(status_resp.get("status_code", "")).strip().upper()
+        if status_code == "FINISHED":
+            break
+        if status_code in {"ERROR", "EXPIRED"}:
+            raise RuntimeError(f"Instagram media container {container_id} failed with status_code={status_code}")
+        if time.monotonic() - started >= max_wait_seconds:
+            raise RuntimeError(
+                f"Instagram media container {container_id} timed out after {max_wait_seconds:.0f}s "
+                f"(last status_code={status_code or 'UNKNOWN'})"
+            )
+        sleep_fn(poll_interval)
+
+    # Step 3: Publish finished media container
+    publish_url = f"{graph_base}/{ig_account_id}/media_publish"
+    publish_payload = urllib.parse.urlencode(
+        {"creation_id": container_id, "access_token": token}
+    ).encode("utf-8")
+    publish_resp = _http_json(
+        publish_url,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        data=publish_payload,
+        timeout=60,
+        secrets=secrets,
+    )
+    media_id = str(publish_resp.get("id", "")).strip()
+    if not media_id:
+        raise RuntimeError("Instagram media_publish returned no published media ID")
+
+    return {
+        "media_id": media_id,
+        "container_id": container_id,
+        "status": "published",
+    }
+
+
 def deliver_review_to_telegram(
     package_dir: Path,
     campaign_id: str,
@@ -162,18 +384,7 @@ def notify_publish_report_telegram(report: dict[str, Any]) -> str:
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         return "skipped"
-    secrets = [
-        v
-        for v in (
-            token,
-            chat_id,
-            os.getenv("GITHUB_TOKEN", "").strip(),
-            os.getenv("YOUTUBE_CLIENT_SECRET", "").strip(),
-            os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip(),
-            os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN", "").strip(),
-        )
-        if v
-    ]
+    secrets = _publish_secrets()
     lines = [
         f"ClipOrbit Publish Report ({report.get('mode', 'DRY_RUN')})",
         f"Campaign: {report.get('campaign_id', '')} | Run: {report.get('source_run_id', '')}",
@@ -186,7 +397,11 @@ def notify_publish_report_telegram(report: dict[str, Any]) -> str:
         lines.append("Issues: " + "; ".join(str(x) for x in issues[:5]))
     uploads = report.get("uploads") or []
     if uploads:
-        lines.append(f"Uploads submitted: {len(uploads)}")
+        summary_items = []
+        for u in uploads:
+            item_id = u.get("media_id") or u.get("video_id") or "ok"
+            summary_items.append(f"{u.get('candidate_id')}:{u.get('platform')}={item_id}")
+        lines.append("Published: " + ", ".join(summary_items))
     text = truncate_text(redact_secrets("\n".join(lines), secrets), MAX_MESSAGE_CHARS)
     try:
         telegram_request(token, "sendMessage", {"chat_id": chat_id, "text": text}, timeout=30, secrets=secrets)
@@ -216,13 +431,17 @@ def main():
       ids=[x.strip() for x in a.candidate_ids.split(",") if x.strip()]
       if not ids or len(ids)!=len(set(ids)):raise ValueError("Candidate IDs missing or duplicated")
       platforms=[x.strip().lower() for x in a.platforms.split(",") if x.strip()]
-      if not platforms or len(platforms)!=len(set(platforms)) or not set(platforms)<={"youtube","facebook"}:raise ValueError("Platforms must be unique youtube/facebook values")
+      if not platforms or len(platforms)!=len(set(platforms)) or not set(platforms)<={"youtube","facebook","instagram"}:raise ValueError("Platforms must be unique youtube/facebook/instagram values")
       issues=[]; destinations=campaign.get("publishing",{}).get("destinations",{})
+      cred_map = {
+        "youtube": ("YOUTUBE_CLIENT_ID","YOUTUBE_CLIENT_SECRET","YOUTUBE_REFRESH_TOKEN"),
+        "facebook": ("FACEBOOK_PAGE_ID","FACEBOOK_PAGE_ACCESS_TOKEN"),
+        "instagram": ("INSTAGRAM_BUSINESS_ACCOUNT_ID","INSTAGRAM_ACCESS_TOKEN"),
+      }
       for plat in platforms:
         if destinations.get(plat,{}).get("enabled") is not True:issues.append(f"{plat} is disabled or unauthorized in this campaign")
         if a.publish_live:
-          needed = (("YOUTUBE_CLIENT_ID","YOUTUBE_CLIENT_SECRET","YOUTUBE_REFRESH_TOKEN") if plat=="youtube" else ("FACEBOOK_PAGE_ID","FACEBOOK_PAGE_ACCESS_TOKEN"))
-          for name in needed:
+          for name in cred_map[plat]:
             if not os.getenv(name): issues.append(f"Missing live credential: {name}")
       clips={x.get("candidate_id"):x for x in manifest.get("clips",[])}; ledger_approvals=approvals.get("decisions",{}); selected=[]
       for item in ids:
@@ -280,22 +499,28 @@ def main():
             "started_at":now,"actor":actor,"source_run_id":str(a.source_run_id)}
           ledger["updated_at"]=now;sha=save_ledger(ledger,token,url,sha)
           try:
-            result=upload_youtube(video,title,description,campaign) if plat=="youtube" else upload_facebook(video,title,description,campaign)
+            if plat=="youtube":
+              result=upload_youtube(video,title,description,campaign)
+            elif plat=="facebook":
+              result=upload_facebook(video,title,description,campaign)
+            else:
+              result=upload_instagram(video,title,instagram_caption(clip,campaign),campaign,
+                video_url=clip.get("public_video_url") or clip.get("video_url"))
             now=datetime.now(timezone.utc).isoformat();entries[key].update({"status":"published","result":result,"completed_at":now})
             ledger["updated_at"]=now;sha=save_ledger(ledger,token,url,sha)
             report["uploads"].append({"candidate_id":clip["candidate_id"],"platform":plat,**result})
           except Exception as e:
-            now=datetime.now(timezone.utc).isoformat();entries[key].update({"status":"unknown_manual_review","updated_at":now,"error_type":type(e).__name__})
+            safe_err=redact_secrets(e,_publish_secrets())[:300]
+            now=datetime.now(timezone.utc).isoformat();entries[key].update({"status":"unknown_manual_review","updated_at":now,"error_type":type(e).__name__,"error":safe_err})
             ledger["updated_at"]=now
             try:sha=save_ledger(ledger,token,url,sha)
             except Exception as ledger_error:print("CRITICAL: ledger update failed; inspect platform before retry",type(ledger_error).__name__,file=sys.stderr)
-            report.update({"status":"PARTIAL_OR_UNKNOWN_UPLOAD","blocked":True,"issues":[f"{key}: upload outcome uncertain; check native platform before retry"]})
+            report.update({"status":"PARTIAL_OR_UNKNOWN_UPLOAD","blocked":True,"issues":[f"{key}: upload outcome uncertain ({safe_err}); check native platform before retry"]})
             if a.notify_telegram:report["telegram_notification"]=notify_publish_report_telegram(report)
             a.report.write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return 3
       report.update({"status":"UPLOADS_SUBMITTED","blocked":False,"publishing_ledger_updated":True})
       if a.notify_telegram:report["telegram_notification"]=notify_publish_report_telegram(report)
       a.report.write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2));return 0
     except Exception as e:
-      secrets=[os.getenv(k,"").strip() for k in ("GITHUB_TOKEN","YOUTUBE_CLIENT_SECRET","YOUTUBE_REFRESH_TOKEN","FACEBOOK_PAGE_ACCESS_TOKEN","TELEGRAM_BOT_TOKEN","TELEGRAM_CHAT_ID") if os.getenv(k,"").strip()]
-      print("ERROR:",redact_secrets(e,secrets),file=sys.stderr);return 1
+      print("ERROR:",redact_secrets(e,_publish_secrets()),file=sys.stderr);return 1
 if __name__=="__main__":raise SystemExit(main())

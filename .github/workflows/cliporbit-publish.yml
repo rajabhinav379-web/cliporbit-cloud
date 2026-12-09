@@ -17,7 +17,7 @@ on:
         required: true
         type: string
       platforms:
-        description: Authorized destination(s), must be enabled in campaign config
+        description: Authorized destination(s) (youtube, instagram, facebook), must be enabled in campaign config
         required: true
         default: youtube
         type: string
@@ -105,6 +105,10 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
           FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_BUSINESS_ACCOUNT_ID: ${{ secrets.INSTAGRAM_BUSINESS_ACCOUNT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
           ARGS=(--campaign "campaigns/${CAMPAIGN_ID}.yaml" \
@@ -114,6 +118,7 @@ jobs:
                 --candidate-ids "$CANDIDATE_IDS" \
                 --source-run-id "$SOURCE_RUN_ID" \
                 --platforms "$PLATFORMS" \
+                --notify-telegram \
                 --report publish-report.json)
           if [ "$PUBLISH_LIVE" = "true" ]; then ARGS+=(--publish-live); fi
           python engine/publish.py "${ARGS[@]}"

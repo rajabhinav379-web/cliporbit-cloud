@@ -64,6 +64,11 @@ def main():
     for name in ("youtube", "facebook"):
         block = destinations.get(name)
         require(isinstance(block, dict) and isinstance(block.get("enabled"), bool), f"Destination {name} must explicitly enable/disable")
+    if "instagram" in destinations:
+        ig_block = destinations.get("instagram")
+        require(isinstance(ig_block, dict) and isinstance(ig_block.get("enabled"), bool), "Destination instagram must explicitly enable/disable")
+        if ig_block.get("enabled") and pub.get("instagram_graph_api_version"):
+            require(bool(re.fullmatch(r"v[0-9]+\.[0-9]+", str(pub.get("instagram_graph_api_version", "")))), "Invalid Instagram Graph API version")
     if destinations["youtube"]["enabled"]:
         require(isinstance(destinations["youtube"].get("publisher_channel_id"), str), "YouTube publisher_channel_id must be a string; leave blank until verified")
     if destinations["facebook"]["enabled"]:

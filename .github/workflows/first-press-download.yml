@@ -1,6 +1,10 @@
 name: ClipOrbit Campaign Processing and Review
 
 on:
+  schedule:
+    - cron: "30 3 * * *"   # 09:00 AM IST
+    - cron: "30 9 * * *"   # 03:00 PM IST
+    - cron: "30 14 * * *"  # 08:00 PM IST
   workflow_dispatch:
     inputs:
       campaign_id:
@@ -33,18 +37,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      CAMPAIGN_ID: ${{ inputs.campaign_id }}
-      EPISODE_FILENAME: ${{ inputs.episode_filename }}
-      MAX_CANDIDATES: ${{ inputs.max_candidates }}
+      CAMPAIGN_ID: ${{ inputs.campaign_id || 'first-press' }}
+      EPISODE_FILENAME: ${{ inputs.episode_filename || 'Lauren Episode.mp4' }}
+      MAX_CANDIDATES: ${{ inputs.max_candidates || 12 }}
 
     steps:
       - name: Require repository owner before accessing Dropbox secrets
         env:
           ACTOR: ${{ github.actor }}
           OWNER: ${{ github.repository_owner }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          test "$ACTOR" = "$OWNER" || { echo "Only the repository owner may run source processing."; exit 1; }
+          if [ "$EVENT_NAME" != "schedule" ]; then
+            test "$ACTOR" = "$OWNER" || { echo "Only the repository owner may run source processing."; exit 1; }
+          fi
 
       # Check out the repository so engine/detect_moments.py is available.
       - name: Checkout ClipOrbit repository
@@ -60,7 +67,7 @@ jobs:
 
       - name: Install campaign validation dependency
         env:
-          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name }}
+          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name || 'FIRST_PRESS_DROPBOX_URL' }}
         run: |
           set -euo pipefail
           python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
@@ -94,8 +101,8 @@ jobs:
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
           DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
-          DROPBOX_URL: ${{ secrets[inputs.dropbox_secret_name] }}
-          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name }}
+          DROPBOX_URL: ${{ secrets[inputs.dropbox_secret_name || 'FIRST_PRESS_DROPBOX_URL'] }}
+          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name || 'FIRST_PRESS_DROPBOX_URL' }}
         shell: bash
         run: |
           set -euo pipefail

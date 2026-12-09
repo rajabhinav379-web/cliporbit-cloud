@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render all detector candidates into a review-only vertical package."""
 from __future__ import annotations
-import argparse, json, math, re, shutil, subprocess, sys, os
+import argparse, json, math, re, shutil, subprocess, sys, os, textwrap
 from pathlib import Path
 
 TERM = re.compile(r"[.!?][\"')\]]*$")
@@ -175,6 +175,45 @@ def probe(path):
 def _filter_path(path):
     return path.as_posix().replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
+def escape_drawtext(text):
+    """Escape text for FFmpeg drawtext inside -filter_complex (quotes, colons, apostrophes)."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    replacements = (
+        ("\\", "\\\\\\\\"),
+        (":", "\\\\:"),
+        ("'", "\\\\'"),
+        ('"', '\\"'),
+        (",", "\\,"),
+        (";", "\\;"),
+        ("[", "\\["),
+        ("]", "\\]"),
+        ("%", "%%"),
+        (" ", "\\ "),
+    )
+    for src, dst in replacements:
+        clean = clean.replace(src, dst)
+    return clean
+
+def hook_overlay_filters(hook_text, width=1080, height=1920, duration_seconds=3.0):
+    """Build 3-second top-center drawtext filters below the 15% Instagram UI margin."""
+    clean = re.sub(r"\s+", " ", str(hook_text or "")).strip()
+    if not clean:
+        return []
+    wrapped = textwrap.wrap(clean, width=28)
+    if len(wrapped) > 2:
+        wrapped = [wrapped[0], wrapped[1][:25].rstrip() + "..."]
+    top_y = max(int(height * 0.17), 290)
+    filters = []
+    for idx, line in enumerate(wrapped):
+        y_pos = top_y + idx * 64
+        filters.append(
+            "drawtext=font=DejaVu\\ Sans"
+            f":text={escape_drawtext(line)}"
+            ":fontcolor=white:fontsize=44:box=1:boxcolor=black@0.72:boxborderw=20"
+            f":x=(w-text_w)/2:y={y_pos}:enable='between(t,0,{duration_seconds:g})'"
+        )
+    return filters
+
 def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maximum=60.0):
     cid=str(c["candidate_id"])
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{2,40}",cid): raise ValueError("unsafe candidate ID")
@@ -191,10 +230,13 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
     # Match the subtitle canvas to the portrait output resolution. The old
     # default SRT canvas scaled a 54pt font to several hundred pixels.
     write_ass(cues,ass,width,height,font_size=38,bottom_margin=780)
+    hook_text=str(c.get("hook_idea") or c.get("neutral_hook_idea") or c.get("title") or "").strip()
+    hook_filters=hook_overlay_filters(hook_text,width=width,height=height,duration_seconds=3.0)
+    hook_chain=("," + ",".join(hook_filters)) if hook_filters else ""
     fade_out_start=max(0.0,dur-0.06)
     filt=(f"[0:v]split=2[b][f];[b]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=8:2,scale={width}:{height}[bg];"
           f"[f]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps},"
-          f"subtitles=filename='{_filter_path(ass)}'[v];"
+          f"subtitles=filename='{_filter_path(ass)}'{hook_chain}[v];"
           f"[0:a]highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.04,"
           f"afade=t=out:st={fade_out_start:.3f}:d=0.06,aresample=async=1[a]")
     cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",str(video),"-t",str(dur),
@@ -211,7 +253,7 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
     return {"candidate_id":cid,"rank":c.get("rank"),"title":c.get("title") or c.get("primary_topic") or cid,
         "hook_idea":c.get("hook_idea") or c.get("neutral_hook_idea",""),"primary_topic":c.get("primary_topic",""),
         "score":c.get("score"),"start_seconds":start,"end_seconds":end,"duration_seconds":round(actual,2),
-        "fps":fps,"active_captions":True,"audio_normalized":True,
+        "fps":fps,"active_captions":True,"audio_normalized":True,"hook_overlay":bool(hook_filters),
         "transcript_excerpt":c.get("transcript_excerpt",""),"boundary_review_notes":notes,"caption_count":len(cues),
         "video_path":f"videos/{cid}.mp4","subtitle_path":f"subtitles/{cid}.srt","webvtt_path":f"subtitles/{cid}.vtt","ass_subtitle_path":f"subtitles/{cid}.ass",
         "poster_path":f"posters/{cid}.jpg","video_bytes":mp4.stat().st_size,"render_status":"passed","human_review_required":True}

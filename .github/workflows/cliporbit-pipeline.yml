@@ -2,6 +2,10 @@
 name: ClipOrbit Campaign Pipeline
 
 on:
+  schedule:
+    - cron: "30 3 * * *"   # 09:00 AM IST
+    - cron: "30 9 * * *"   # 03:00 PM IST
+    - cron: "30 14 * * *"  # 08:00 PM IST
   workflow_dispatch:
     inputs:
       campaign_id:
@@ -40,6 +44,6 @@ jobs:
 
       - name: Validate selected campaign
         env:
-          CAMPAIGN_ID: ${{ inputs.campaign_id }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'first-press' }}
         run: |
           python engine/validate_campaign.py
