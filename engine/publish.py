@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dry-run or publish explicitly approved and eligible ClipOrbit videos."""
 from __future__ import annotations
-import argparse, base64, http.client, json, os, re, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, http.client, json, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -172,6 +172,7 @@ def _http_json(
 
     status_code = 0
     raw = ""
+    resp_headers: dict[str, str] = {}
     try:
         try:
             import requests
@@ -185,6 +186,7 @@ def _http_json(
             )
             status_code = resp.status_code
             raw = resp.text
+            resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
         except ImportError:
             path_with_query = parsed.path or "/"
             if parsed.query:
@@ -199,6 +201,7 @@ def _http_json(
                 resp = conn.getresponse()
                 status_code = resp.status
                 raw = resp.read().decode("utf-8", errors="replace")
+                resp_headers = {str(k).lower(): str(v) for k, v in resp.getheaders()}
             finally:
                 conn.close()
     except Exception as exc:
@@ -208,10 +211,25 @@ def _http_json(
             f"HTTP error ({type(exc).__name__}) calling {host}: {safe_err}"
         ) from None
 
-    if status_code >= 400:
+    if status_code < 200 or status_code >= 300:
         safe_body = redact_secrets(raw, secret_list)
-        print(f"ERROR: {method} {safe_url} HTTP {status_code}: {safe_body}", file=sys.stderr)
-        raise RuntimeError(f"HTTP {status_code} from {host}: {safe_body}")
+        x_fb_debug = redact_secrets(resp_headers.get("x-fb-debug", ""), secret_list)
+        www_auth = redact_secrets(resp_headers.get("www-authenticate", ""), secret_list)
+        payload_len = len(data) if data is not None else 0
+        print(
+            f"ERROR: {method} {safe_url} HTTP {status_code} | "
+            f"file_size={payload_len} | "
+            f"x-fb-debug={x_fb_debug or 'none'} | "
+            f"www-authenticate={www_auth or 'none'} | "
+            f"body={safe_body}",
+            file=sys.stderr,
+        )
+        detail = f"HTTP {status_code} from {host}: {safe_body}"
+        if x_fb_debug:
+            detail += f" | x-fb-debug={x_fb_debug}"
+        if www_auth:
+            detail += f" | www-authenticate={www_auth}"
+        raise RuntimeError(detail)
 
     try:
         return json.loads(raw) if raw.strip() else {}
@@ -245,6 +263,52 @@ def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
         " ".join(hashtags[:6]),
     ]
     return "\n\n".join(x for x in pieces if x)[:2200]
+
+
+def _normalize_video_for_instagram(src: Path, work_dir: Path) -> Path:
+    """Normalize MP4 to strict Instagram Reels H.264/AAC/faststart format when ffmpeg exists."""
+    if not shutil.which("ffmpeg"):
+        return src
+    normalized = work_dir / f"{src.stem}-ig-reels.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(src),
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-level",
+            "4.1",
+            "-pix_fmt",
+            "yuv420p",
+            "-r",
+            "30",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            str(normalized),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    if not normalized.is_file() or os.path.getsize(normalized) <= 0:
+        raise RuntimeError("FFmpeg Instagram Reels normalization produced an empty file")
+    return normalized
 
 
 def upload_instagram(
@@ -305,7 +369,12 @@ def upload_instagram(
     else:
         if not path.is_file() or os.path.getsize(path) <= 0:
             raise ValueError(f"Instagram upload video missing or empty: {path}")
-        file_size = os.path.getsize(path)
+        with tempfile.TemporaryDirectory(prefix="cliporbit-ig-") as tmp_dir:
+            upload_path = _normalize_video_for_instagram(path, Path(tmp_dir))
+            file_size = os.path.getsize(upload_path)
+            with open(upload_path, "rb") as f:
+                video_bytes = f.read()
+
         create_payload = urllib.parse.urlencode(
             {
                 "media_type": "REELS",
@@ -328,10 +397,15 @@ def upload_instagram(
             raise RuntimeError(
                 f"Instagram resumable container creation returned no container ID: {json.dumps(container_resp)}"
             )
-        rupload_uri = f"https://rupload.facebook.com/ig-api-upload/{version}/{container_id}"
-        video_bytes = path.read_bytes()
+        raw_uri = str(container_resp.get("uri") or "").strip()
+        upload_uri = (
+            raw_uri
+            if raw_uri.startswith("https://")
+            else f"https://rupload.facebook.com/ig-api-upload/{version}/{container_id}"
+        )
+        print(f"Instagram rupload POST {upload_uri} | file_size={file_size}")
         upload_resp = _http_json(
-            rupload_uri,
+            upload_uri,
             method="POST",
             headers={
                 "Authorization": f"OAuth {token}",

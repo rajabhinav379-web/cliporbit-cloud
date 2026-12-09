@@ -91,8 +91,18 @@ class InstagramReelsPublisherTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
         self.assertTrue(calls[0][1].startswith("https://graph.facebook.com/v27.0/"))
 
-    def test_upload_instagram_resumable_local_file_flow(self):
+    def test_upload_instagram_resumable_local_file_flow_uses_returned_uri_and_ffmpeg_normalization(self):
         calls = []
+        ffmpeg_cmds = []
+
+        def fake_which(exe):
+            return "/usr/bin/ffmpeg" if exe == "ffmpeg" else None
+
+        def fake_run(cmd, **kwargs):
+            ffmpeg_cmds.append(cmd)
+            out_path = Path(cmd[-1])
+            out_path.write_bytes(b"normalized-mp4-bytes")
+            return types.SimpleNamespace(returncode=0)
 
         def fake_http(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None):
             calls.append((method, url, headers or {}, data))
@@ -101,13 +111,16 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                 self.assertEqual(parsed["media_type"], ["REELS"])
                 self.assertEqual(parsed["upload_type"], ["resumable"])
                 self.assertEqual(parsed["share_to_feed"], ["true"])
-                return {"id": "cont_resumable_1"}
-            if url == "https://rupload.facebook.com/ig-api-upload/v27.0/cont_resumable_1":
+                return {
+                    "id": "cont_resumable_1",
+                    "uri": "https://rupload.facebook.com/ig-api-upload/v27.0/returned_uri_id",
+                }
+            if url == "https://rupload.facebook.com/ig-api-upload/v27.0/returned_uri_id":
                 self.assertEqual(headers["Authorization"], "OAuth IG_SECRET_TOKEN_ABC")
                 self.assertEqual(headers["offset"], "0")
-                self.assertEqual(headers["file_size"], "11")
+                self.assertEqual(headers["file_size"], str(len(b"normalized-mp4-bytes")))
                 self.assertEqual(headers["Content-Type"], "application/octet-stream")
-                self.assertEqual(data, b"mp4-payload")
+                self.assertEqual(data, b"normalized-mp4-bytes")
                 self.assertIsInstance(data, bytes)
                 return {"success": True}
             if url.endswith("/cont_resumable_1?fields=status_code"):
@@ -123,8 +136,13 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                 "INSTAGRAM_BUSINESS_ACCOUNT_ID": "17841400000000",
                 "INSTAGRAM_ACCESS_TOKEN": "IG_SECRET_TOKEN_ABC",
             }
+            stdout = io.StringIO()
             with patch.dict(os.environ, env, clear=True), patch.object(
+                publisher.shutil, "which", side_effect=fake_which
+            ), patch.object(publisher.subprocess, "run", side_effect=fake_run), patch.object(
                 publisher, "_http_json", side_effect=fake_http
+            ), redirect_stdout(
+                stdout
             ):
                 res = publisher.upload_instagram(
                     mp4,
@@ -136,6 +154,45 @@ class InstagramReelsPublisherTests(unittest.TestCase):
 
         self.assertEqual(res["media_id"], "media_resumable_777")
         self.assertEqual(res["container_id"], "cont_resumable_1")
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(ffmpeg_cmds), 1)
+        joined = " ".join(ffmpeg_cmds[0])
+        self.assertIn("-c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p -r 30", joined)
+        self.assertIn("-c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart", joined)
+
+    def test_upload_instagram_resumable_falls_back_when_uri_absent(self):
+        calls = []
+
+        def fake_http(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None):
+            calls.append((method, url, headers or {}, data))
+            if url.endswith("/17841400000000/media"):
+                return {"id": "cont_no_uri"}
+            if url == "https://rupload.facebook.com/ig-api-upload/v27.0/cont_no_uri":
+                self.assertEqual(headers["file_size"], "11")
+                self.assertEqual(data, b"mp4-payload")
+                return {"success": True}
+            if url.endswith("/cont_no_uri?fields=status_code"):
+                return {"status_code": "FINISHED"}
+            if url.endswith("/17841400000000/media_publish"):
+                return {"id": "media_fallback_1"}
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with tempfile.TemporaryDirectory() as td:
+            mp4 = Path(td) / "clip.mp4"
+            mp4.write_bytes(b"mp4-payload")
+            env = {
+                "INSTAGRAM_BUSINESS_ACCOUNT_ID": "17841400000000",
+                "INSTAGRAM_ACCESS_TOKEN": "IG_SECRET_TOKEN_ABC",
+            }
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                publisher.shutil, "which", return_value=None
+            ), patch.object(publisher, "_http_json", side_effect=fake_http), redirect_stdout(stdout):
+                res = publisher.upload_instagram(
+                    mp4, "Title", "Caption #Reels", self._campaign(), sleep_fn=lambda _: None
+                )
+
+        self.assertEqual(res["media_id"], "media_fallback_1")
         self.assertEqual(len(calls), 4)
 
     def test_upload_instagram_raises_on_error_or_expired_status(self):
@@ -433,12 +490,16 @@ class HttpAndTelegramResilienceTests(unittest.TestCase):
         captured = {}
 
         class FakeResponse:
-            def __init__(self, status: int, body: bytes):
+            def __init__(self, status: int, body: bytes, resp_headers: list[tuple[str, str]]):
                 self.status = status
                 self._body = body
+                self._headers = resp_headers
 
             def read(self):
                 return self._body
+
+            def getheaders(self):
+                return self._headers
 
         class FakeConn:
             def __init__(self, host, timeout=60, context=None):
@@ -462,6 +523,10 @@ class HttpAndTelegramResilienceTests(unittest.TestCase):
                             }
                         }
                     ).encode("utf-8"),
+                    [
+                        ("x-fb-debug", "fb-debug-trace-123"),
+                        ("www-authenticate", 'OAuth "Facebook Platform" "invalid_request"'),
+                    ],
                 )
 
             def close(self):
@@ -493,6 +558,9 @@ class HttpAndTelegramResilienceTests(unittest.TestCase):
         self.assertEqual(captured["headers"]["Content-Type"], "application/octet-stream")
         self.assertIn("HTTP 400", str(ctx.exception))
         self.assertIn("ProcessingFailedError", str(ctx.exception))
+        self.assertIn("fb-debug-trace-123", stderr.getvalue())
+        self.assertIn("www-authenticate=", stderr.getvalue())
+        self.assertIn("file_size=13", stderr.getvalue())
         self.assertNotIn("IG_SEC_VAL", str(ctx.exception))
         self.assertNotIn("IG_SEC_VAL", stderr.getvalue())
 
