@@ -102,9 +102,9 @@ class InstagramReelsPublisherTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
         self.assertTrue(calls[0][1].startswith("https://graph.facebook.com/v22.0/"))
 
-    def test_upload_instagram_local_file_normalizes_uploads_to_tmpfiles_and_publishes(self):
-        graph_calls = []
-        raw_calls = []
+    def test_upload_instagram_local_file_normalizes_stages_on_github_release_and_cleans_up(self):
+        gh_calls = []
+        http_calls = []
         ffmpeg_cmds = []
 
         def fake_which(exe):
@@ -116,40 +116,57 @@ class InstagramReelsPublisherTests(unittest.TestCase):
             out_path.write_bytes(b"normalized-mp4-bytes")
             return types.SimpleNamespace(returncode=0)
 
-        def fake_raw(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None, follow_redirects=False):
-            raw_calls.append((method, url, headers or {}, data))
-            if url == "https://tmpfiles.org/api/v1/upload" and method == "POST":
-                self.assertIn(b"normalized-mp4-bytes", data)
-                return 200, {"content-type": "application/json"}, json.dumps(
-                    {"status": "success", "data": {"url": "https://tmpfiles.org/123456/clip.mp4"}}
-                )
-            if url == "https://tmpfiles.org/dl/123456/clip.mp4" and method == "HEAD":
-                return 200, {"content-type": "video/mp4"}, ""
-            raise AssertionError(f"Unexpected temp host call: {method} {url}")
+        def fake_gh_api(url, token, method="GET", body=None):
+            gh_calls.append((method, url, token, body))
+            if url == "https://api.github.com/repos/owner/cliporbit-cloud/releases/tags/ig-staging-temp" and method == "GET":
+                return None
+            if url == "https://api.github.com/repos/owner/cliporbit-cloud/releases" and method == "POST":
+                self.assertEqual(body["tag_name"], "ig-staging-temp")
+                self.assertTrue(body["prerelease"])
+                return {
+                    "id": 987,
+                    "upload_url": "https://uploads.github.com/repos/owner/cliporbit-cloud/releases/987/assets{?name,label}",
+                    "assets": [],
+                }
+            if url == "https://api.github.com/repos/owner/cliporbit-cloud/releases/assets/555" and method == "DELETE":
+                return {}
+            raise AssertionError(f"Unexpected gh_api call: {method} {url}")
 
         def fake_http(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None):
-            graph_calls.append((method, url, headers or {}, data))
-            self.assertNotIn("rupload.facebook.com", url)
+            http_calls.append((method, url, headers or {}, data))
+            if url.startswith("https://uploads.github.com/repos/owner/cliporbit-cloud/releases/987/assets?name="):
+                self.assertEqual(headers["Authorization"], "Bearer gh_secret_tok")
+                self.assertEqual(headers["Content-Type"], "video/mp4")
+                self.assertEqual(headers["Accept"], "application/vnd.github+json")
+                self.assertEqual(data, b"normalized-mp4-bytes")
+                return {
+                    "id": 555,
+                    "browser_download_url": "https://github.com/owner/cliporbit-cloud/releases/download/ig-staging-temp/clip-ig-reels.mp4",
+                }
             if url == "https://graph.facebook.com/v22.0/17841400000000/media":
                 parsed = urllib.parse.parse_qs(data.decode("utf-8"))
                 self.assertEqual(parsed["media_type"], ["REELS"])
-                self.assertEqual(parsed["video_url"], ["https://tmpfiles.org/dl/123456/clip.mp4"])
+                self.assertEqual(
+                    parsed["video_url"],
+                    ["https://github.com/owner/cliporbit-cloud/releases/download/ig-staging-temp/clip-ig-reels.mp4"],
+                )
                 self.assertEqual(parsed["share_to_feed"], ["true"])
                 self.assertEqual(parsed["access_token"], ["IG_SECRET_TOKEN_ABC"])
-                self.assertNotIn("upload_type", parsed)
-                return {"id": "cont_vid_url_1"}
-            if url.startswith("https://graph.facebook.com/v22.0/cont_vid_url_1?") and "fields=status_code%2Cstatus" in url:
+                return {"id": "cont_gh_1"}
+            if url.startswith("https://graph.facebook.com/v22.0/cont_gh_1?") and "fields=status_code%2Cstatus" in url:
                 return {"status_code": "FINISHED", "status": "Finished"}
             if url == "https://graph.facebook.com/v22.0/17841400000000/media_publish":
                 parsed = urllib.parse.parse_qs(data.decode("utf-8"))
-                self.assertEqual(parsed["creation_id"], ["cont_vid_url_1"])
-                return {"id": "media_vid_url_777"}
-            raise AssertionError(f"Unexpected Graph API URL: {url}")
+                self.assertEqual(parsed["creation_id"], ["cont_gh_1"])
+                return {"id": "media_gh_777"}
+            raise AssertionError(f"Unexpected HTTP URL: {url}")
 
         with tempfile.TemporaryDirectory() as td:
             mp4 = Path(td) / "clip.mp4"
             mp4.write_bytes(b"mp4-payload")
             env = {
+                "GITHUB_REPOSITORY": "owner/cliporbit-cloud",
+                "GITHUB_TOKEN": "gh_secret_tok",
                 "INSTAGRAM_BUSINESS_ACCOUNT_ID": "17841400000000",
                 "INSTAGRAM_ACCESS_TOKEN": "IG_SECRET_TOKEN_ABC",
             }
@@ -157,7 +174,7 @@ class InstagramReelsPublisherTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch.object(
                 publisher.shutil, "which", side_effect=fake_which
             ), patch.object(publisher.subprocess, "run", side_effect=fake_run), patch.object(
-                publisher, "_http_raw", side_effect=fake_raw
+                publisher, "gh_api", side_effect=fake_gh_api
             ), patch.object(
                 publisher, "_http_json", side_effect=fake_http
             ), redirect_stdout(
@@ -171,50 +188,121 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                     sleep_fn=lambda _: None,
                 )
 
-        self.assertEqual(res["media_id"], "media_vid_url_777")
-        self.assertEqual(res["container_id"], "cont_vid_url_1")
-        self.assertEqual(res["video_url"], "https://tmpfiles.org/dl/123456/clip.mp4")
-        self.assertEqual(len(graph_calls), 3)
-        self.assertEqual([(m, u) for m, u, _, _ in raw_calls], [
-            ("POST", "https://tmpfiles.org/api/v1/upload"),
-            ("HEAD", "https://tmpfiles.org/dl/123456/clip.mp4"),
+        self.assertEqual(res["media_id"], "media_gh_777")
+        self.assertEqual(res["container_id"], "cont_gh_1")
+        self.assertEqual(
+            res["video_url"],
+            "https://github.com/owner/cliporbit-cloud/releases/download/ig-staging-temp/clip-ig-reels.mp4",
+        )
+        self.assertEqual([(m, u) for m, u, _, _ in gh_calls], [
+            ("GET", "https://api.github.com/repos/owner/cliporbit-cloud/releases/tags/ig-staging-temp"),
+            ("POST", "https://api.github.com/repos/owner/cliporbit-cloud/releases"),
+            ("DELETE", "https://api.github.com/repos/owner/cliporbit-cloud/releases/assets/555"),
         ])
+        self.assertEqual(len(http_calls), 4)
         self.assertEqual(len(ffmpeg_cmds), 1)
         joined = " ".join(ffmpeg_cmds[0])
         self.assertIn("-c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p -r 30", joined)
         self.assertIn("-c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart", joined)
 
-    def test_upload_temp_public_video_falls_back_to_0x0_and_file_io(self):
-        def fake_raw_0x0(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None, follow_redirects=False):
-            if url == "https://tmpfiles.org/api/v1/upload":
-                return 503, {}, "unavailable"
-            if url == "https://0x0.st":
-                return 200, {"content-type": "text/plain"}, "https://0x0.st/AbCd.mp4\n"
-            if url == "https://0x0.st/AbCd.mp4" and method == "HEAD":
-                return 200, {"content-type": "application/octet-stream"}, ""
-            raise AssertionError(f"Unexpected URL: {url}")
+    def test_upload_instagram_cleans_up_release_asset_even_on_publish_failure(self):
+        gh_calls = []
 
-        def fake_raw_fileio(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None, follow_redirects=False):
-            if url == "https://tmpfiles.org/api/v1/upload":
-                return 200, {}, json.dumps({"data": {"url": "https://tmpfiles.org/9/clip.mp4"}})
-            if url == "https://tmpfiles.org/dl/9/clip.mp4" and method == "HEAD":
-                return 200, {"content-type": "text/html"}, ""
-            if url == "https://0x0.st":
-                return 500, {}, "error"
-            if url == "https://file.io":
-                return 200, {}, json.dumps({"success": True, "link": "https://file.io/xyz123"})
-            if url == "https://file.io/xyz123" and method == "HEAD":
-                return 200, {"content-type": "video/mp4"}, ""
+        def fake_gh_api(url, token, method="GET", body=None):
+            gh_calls.append((method, url))
+            if method == "GET":
+                return {
+                    "id": 987,
+                    "upload_url": "https://uploads.github.com/repos/owner/cliporbit-cloud/releases/987/assets{?name,label}",
+                    "assets": [{"id": 111, "name": "same-name.mp4"}],
+                }
+            if method == "DELETE":
+                return {}
+            raise AssertionError(f"Unexpected gh_api: {method} {url}")
+
+        def fake_http(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None):
+            if url.startswith("https://uploads.github.com/"):
+                return {
+                    "id": 556,
+                    "browser_download_url": "https://github.com/owner/cliporbit-cloud/releases/download/ig-staging-temp/same-name.mp4",
+                }
+            if url.endswith("/media"):
+                return {"id": "cont_err_1"}
+            if "fields=status_code" in url:
+                return {"status_code": "ERROR", "status": "Invalid media"}
             raise AssertionError(f"Unexpected URL: {url}")
 
         with tempfile.TemporaryDirectory() as td:
             mp4 = Path(td) / "clip.mp4"
             mp4.write_bytes(b"mp4-payload")
-            stdout, stderr = io.StringIO(), io.StringIO()
-            with patch.object(publisher, "_http_raw", side_effect=fake_raw_0x0), redirect_stdout(stdout), patch("sys.stderr", stderr):
-                self.assertEqual(publisher.upload_temp_public_video(mp4), "https://0x0.st/AbCd.mp4")
-            with patch.object(publisher, "_http_raw", side_effect=fake_raw_fileio), redirect_stdout(stdout), patch("sys.stderr", stderr):
-                self.assertEqual(publisher.upload_temp_public_video(mp4), "https://file.io/xyz123")
+            env = {
+                "GITHUB_REPOSITORY": "owner/cliporbit-cloud",
+                "GITHUB_TOKEN": "gh_secret_tok",
+                "INSTAGRAM_BUSINESS_ACCOUNT_ID": "17841400000000",
+                "INSTAGRAM_ACCESS_TOKEN": "IG_SECRET_TOKEN_ABC",
+            }
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                publisher.shutil, "which", return_value=None
+            ), patch.object(publisher, "gh_api", side_effect=fake_gh_api), patch.object(
+                publisher, "_http_json", side_effect=fake_http
+            ), redirect_stdout(stdout):
+                with self.assertRaises(RuntimeError) as ctx:
+                    publisher.upload_instagram(
+                        mp4, "Title", "Caption", self._campaign(), sleep_fn=lambda _: None
+                    )
+
+        self.assertIn("ERROR", str(ctx.exception))
+        self.assertIn(
+            ("DELETE", "https://api.github.com/repos/owner/cliporbit-cloud/releases/assets/556"),
+            gh_calls,
+        )
+
+    def test_upload_github_release_asset_deletes_stale_same_name_asset(self):
+        gh_calls = []
+
+        def fake_gh_api(url, token, method="GET", body=None):
+            gh_calls.append((method, url))
+            if method == "GET":
+                return {
+                    "id": 987,
+                    "upload_url": "https://uploads.github.com/repos/owner/cliporbit-cloud/releases/987/assets{?name,label}",
+                    "assets": [{"id": 222, "name": "CO-007.mp4"}],
+                }
+            if method == "DELETE":
+                return {}
+            raise AssertionError(f"Unexpected gh_api: {method} {url}")
+
+        def fake_http(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None):
+            self.assertEqual(
+                url,
+                "https://uploads.github.com/repos/owner/cliporbit-cloud/releases/987/assets?name=CO-007.mp4",
+            )
+            return {"id": 333, "browser_download_url": "https://github.com/owner/cliporbit-cloud/releases/download/ig-staging-temp/CO-007.mp4"}
+
+        with tempfile.TemporaryDirectory() as td:
+            mp4 = Path(td) / "clip.mp4"
+            mp4.write_bytes(b"mp4-payload")
+            stdout = io.StringIO()
+            with patch.object(publisher, "gh_api", side_effect=fake_gh_api), patch.object(
+                publisher, "_http_json", side_effect=fake_http
+            ), redirect_stdout(stdout):
+                dl_url, asset_id = publisher.upload_github_release_asset(
+                    mp4, repo="owner/cliporbit-cloud", github_token="gh_tok", asset_name="CO-007.mp4"
+                )
+
+        self.assertEqual(asset_id, 333)
+        self.assertEqual(
+            dl_url,
+            "https://github.com/owner/cliporbit-cloud/releases/download/ig-staging-temp/CO-007.mp4",
+        )
+        self.assertEqual(
+            gh_calls,
+            [
+                ("GET", "https://api.github.com/repos/owner/cliporbit-cloud/releases/tags/ig-staging-temp"),
+                ("DELETE", "https://api.github.com/repos/owner/cliporbit-cloud/releases/assets/222"),
+            ],
+        )
 
     def test_upload_instagram_raises_on_error_or_expired_status(self):
         for bad_status in ("ERROR", "EXPIRED"):

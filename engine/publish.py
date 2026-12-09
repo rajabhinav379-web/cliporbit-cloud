@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dry-run or publish explicitly approved and eligible ClipOrbit videos."""
 from __future__ import annotations
-import argparse, base64, http.client, json, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, http.client, json, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -12,7 +12,6 @@ if str(ROOT_DIR) not in sys.path:
 
 from engine.send_telegram_review import (  # noqa: E402
     MAX_MESSAGE_CHARS,
-    encode_multipart_form,
     redact_secrets,
     send_package_to_telegram,
     telegram_request,
@@ -135,7 +134,7 @@ def upload_facebook(path,title,description,campaign):
 INSTAGRAM_GRAPH_API_VERSION = "v22.0"
 INSTAGRAM_POLL_INTERVAL_SECONDS = 5.0
 INSTAGRAM_MAX_WAIT_SECONDS = 300.0
-ALLOWED_PUBLIC_VIDEO_CONTENT_TYPES = ("video/mp4", "application/octet-stream")
+INSTAGRAM_STAGING_RELEASE_TAG = "ig-staging-temp"
 
 
 def _publish_secrets() -> list[str]:
@@ -283,96 +282,106 @@ def _http_json(
         raise RuntimeError(f"Invalid JSON (HTTP {status_code}) from {host}: {exc}") from None
 
 
-def _normalize_tmpfiles_url(raw_url: str) -> str:
-    """Normalize https://tmpfiles.org/<id>/<name> to https://tmpfiles.org/dl/<id>/<name>."""
-    cleaned = str(raw_url or "").strip()
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.netloc.lower() == "tmpfiles.org":
-        path = parsed.path or ""
-        if not path.startswith("/dl/"):
-            path = "/dl" + (path if path.startswith("/") else f"/{path}")
-        return f"https://tmpfiles.org{path}"
-    if cleaned.startswith("http://"):
-        return "https://" + cleaned[len("http://"):]
-    return cleaned
+def ensure_instagram_staging_release(
+    repo: str,
+    github_token: str,
+    tag: str = INSTAGRAM_STAGING_RELEASE_TAG,
+) -> dict[str, Any]:
+    """Ensure the rolling temporary pre-release for Instagram Reels staging exists."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("Invalid GITHUB_REPOSITORY")
+    if not github_token:
+        raise RuntimeError("Missing GITHUB_TOKEN for GitHub Release asset staging")
 
+    tag_url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+    release = gh_api(tag_url, github_token)
+    if release is not None:
+        return release
 
-def verify_public_video_url(url: str) -> None:
-    """Verify via HEAD request that a hosted video URL returns HTTP 200 and video content-type."""
-    if not url.startswith("https://"):
-        raise RuntimeError(f"Hosted video URL must use HTTPS: {url}")
-    status_code, resp_headers, _ = _http_raw(
-        url,
-        method="HEAD",
-        timeout=30,
-        follow_redirects=True,
+    create_url = f"https://api.github.com/repos/{repo}/releases"
+    return gh_api(
+        create_url,
+        github_token,
+        method="POST",
+        body={
+            "tag_name": tag,
+            "name": "ClipOrbit Instagram Staging (Temporary)",
+            "body": "Temporary rolling pre-release used to stage Reels MP4 assets during publishing.",
+            "draft": False,
+            "prerelease": True,
+        },
     )
-    if status_code != 200:
-        raise RuntimeError(f"HEAD {url} returned HTTP {status_code} (expected 200)")
-    content_type = resp_headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if content_type not in ALLOWED_PUBLIC_VIDEO_CONTENT_TYPES:
-        raise RuntimeError(
-            f"HEAD {url} returned unsupported Content-Type {content_type or 'missing'!r}"
-        )
 
 
-def upload_temp_public_video(video_path: Path) -> str:
-    """Upload MP4 to a temporary direct-download host and verify via HEAD."""
+def delete_github_release_asset(repo: str, github_token: str, asset_id: int | str) -> None:
+    """Delete a temporary asset from the GitHub staging release."""
+    asset_url = f"https://api.github.com/repos/{repo}/releases/assets/{asset_id}"
+    gh_api(asset_url, github_token, method="DELETE")
+
+
+def upload_github_release_asset(
+    video_path: Path,
+    *,
+    repo: str | None = None,
+    github_token: str | None = None,
+    tag: str = INSTAGRAM_STAGING_RELEASE_TAG,
+    asset_name: str | None = None,
+) -> tuple[str, int | str]:
+    """Upload a normalized MP4 to the rolling GitHub pre-release and return (download_url, asset_id)."""
+    resolved_repo = (os.getenv("GITHUB_REPOSITORY", "") if repo is None else repo).strip()
+    resolved_token = (os.getenv("GITHUB_TOKEN", "") if github_token is None else github_token).strip()
+    if not resolved_repo or not resolved_token:
+        raise RuntimeError("GitHub Release staging requires GITHUB_REPOSITORY and GITHUB_TOKEN")
     if not video_path.is_file() or os.path.getsize(video_path) <= 0:
-        raise ValueError(f"Temporary video missing or empty: {video_path}")
+        raise ValueError(f"Staging video missing or empty: {video_path}")
 
-    body, content_type_header = encode_multipart_form(
-        {},
-        file_field="file",
-        file_path=video_path,
-        content_type="video/mp4",
+    release = ensure_instagram_staging_release(resolved_repo, resolved_token, tag=tag)
+    release_id = release.get("id")
+    if not release_id:
+        raise RuntimeError("GitHub Release response did not include release id")
+
+    safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "-", video_path.stem).strip("-") or "clip"
+    unique_name = asset_name or f"{safe_stem}-{uuid.uuid4().hex[:8]}.mp4"
+
+    for existing in release.get("assets") or []:
+        if existing.get("name") == unique_name and existing.get("id") is not None:
+            delete_github_release_asset(resolved_repo, resolved_token, existing["id"])
+
+    raw_upload_url = str(release.get("upload_url") or "").strip()
+    upload_base = re.sub(r"\{.*$", "", raw_upload_url) or (
+        f"https://uploads.github.com/repos/{resolved_repo}/releases/{release_id}/assets"
     )
+    upload_url = f"{upload_base}?name={urllib.parse.quote(unique_name, safe='')}"
 
-    hosts = (
-        ("tmpfiles.org", "https://tmpfiles.org/api/v1/upload"),
-        ("0x0.st", "https://0x0.st"),
-        ("file.io", "https://file.io"),
+    video_bytes = video_path.read_bytes()
+    secrets = _publish_secrets()
+    if resolved_token not in secrets:
+        secrets.append(resolved_token)
+
+    asset_resp = _http_json(
+        upload_url,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {resolved_token}",
+            "Content-Type": "video/mp4",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        data=video_bytes,
+        timeout=300,
+        secrets=secrets,
     )
-    errors: list[str] = []
-
-    for host_name, upload_endpoint in hosts:
-        try:
-            status_code, _, raw = _http_raw(
-                upload_endpoint,
-                method="POST",
-                headers={"Content-Type": content_type_header},
-                data=body,
-                timeout=300,
-            )
-            if status_code < 200 or status_code >= 300:
-                raise RuntimeError(f"HTTP {status_code}: {raw[:300]}")
-
-            if host_name == "tmpfiles.org":
-                payload = json.loads(raw)
-                raw_url = str((payload.get("data") or {}).get("url") or "").strip()
-                direct_url = _normalize_tmpfiles_url(raw_url)
-            elif host_name == "0x0.st":
-                direct_url = raw.strip().splitlines()[0].strip() if raw.strip() else ""
-            else:
-                payload = json.loads(raw)
-                if payload.get("success") is False:
-                    raise RuntimeError(f"file.io rejected upload: {raw[:300]}")
-                direct_url = str(payload.get("link") or "").strip()
-
-            if not direct_url:
-                raise RuntimeError(f"{host_name} returned no download URL")
-
-            verify_public_video_url(direct_url)
-            print(f"Hosted normalized Reel on {host_name}: {direct_url}")
-            return direct_url
-        except Exception as exc:
-            err_msg = f"{host_name}: {exc}"
-            errors.append(err_msg)
-            print(f"WARNING: Temporary video host failed ({err_msg})", file=sys.stderr)
-
-    raise RuntimeError(
-        "Failed to upload temporary public video to all hosts: " + "; ".join(errors)
-    )
+    asset_id = asset_resp.get("id")
+    if asset_id is None:
+        raise RuntimeError(f"GitHub Release upload returned no asset id: {json.dumps(asset_resp)}")
+    download_url = str(asset_resp.get("browser_download_url") or "").strip()
+    if not download_url:
+        download_url = (
+            f"https://github.com/{resolved_repo}/releases/download/"
+            f"{urllib.parse.quote(tag, safe='')}/{urllib.parse.quote(unique_name, safe='')}"
+        )
+    print(f"Staged Reel asset on GitHub Release ({tag}): {download_url} (asset_id={asset_id})")
+    return download_url, asset_id
 
 
 def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
@@ -479,6 +488,10 @@ def upload_instagram(
     create_url = f"{graph_base}/{ig_account_id}/media"
 
     direct_url = str(video_url or "").strip()
+    staged_repo = os.getenv("GITHUB_REPOSITORY", "").strip()
+    staged_token = os.getenv("GITHUB_TOKEN", "").strip()
+    staged_asset_id: int | str | None = None
+
     if direct_url:
         if not direct_url.startswith("https://"):
             raise ValueError("Instagram public video_url must use HTTPS")
@@ -487,86 +500,103 @@ def upload_instagram(
             raise ValueError(f"Instagram upload video missing or empty: {path}")
         with tempfile.TemporaryDirectory(prefix="cliporbit-ig-") as tmp_dir:
             upload_path = _normalize_video_for_instagram(path, Path(tmp_dir))
-            direct_url = upload_temp_public_video(upload_path)
+            direct_url, staged_asset_id = upload_github_release_asset(
+                upload_path,
+                repo=staged_repo,
+                github_token=staged_token,
+            )
 
-    # Step 1: Create REELS media container with public video_url
-    create_payload = urllib.parse.urlencode(
-        {
-            "media_type": "REELS",
-            "video_url": direct_url,
-            "caption": caption_text,
-            "share_to_feed": "true",
-            "access_token": token,
-        }
-    ).encode("utf-8")
-    container_resp = _http_json(
-        create_url,
-        method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        data=create_payload,
-        timeout=60,
-        secrets=secrets,
-    )
-    container_id = str(container_resp.get("id", "")).strip()
-    if not container_id:
-        raise RuntimeError(
-            f"Instagram media container creation returned no container ID: {json.dumps(container_resp)}"
-        )
-
-    # Step 2: Poll container processing status until FINISHED
-    status_query = urllib.parse.urlencode(
-        {"fields": "status_code,status", "access_token": token}
-    )
-    status_url = f"{graph_base}/{container_id}?{status_query}"
-    started = time.monotonic()
-    while True:
-        status_resp = _http_json(
-            status_url,
-            method="GET",
-            headers={"Accept": "application/json"},
-            timeout=30,
+    try:
+        # Step 1: Create REELS media container with public video_url
+        create_payload = urllib.parse.urlencode(
+            {
+                "media_type": "REELS",
+                "video_url": direct_url,
+                "caption": caption_text,
+                "share_to_feed": "true",
+                "access_token": token,
+            }
+        ).encode("utf-8")
+        container_resp = _http_json(
+            create_url,
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data=create_payload,
+            timeout=60,
             secrets=secrets,
         )
-        status_code = str(status_resp.get("status_code", "")).strip().upper()
-        status_detail = str(status_resp.get("status", "")).strip()
-        if status_code == "FINISHED":
-            break
-        if status_code in {"ERROR", "EXPIRED"}:
+        container_id = str(container_resp.get("id", "")).strip()
+        if not container_id:
             raise RuntimeError(
-                f"Instagram media container {container_id} failed with "
-                f"status_code={status_code} status={status_detail or 'unknown'}: "
-                f"{json.dumps(status_resp)}"
+                f"Instagram media container creation returned no container ID: {json.dumps(container_resp)}"
             )
-        if time.monotonic() - started >= max_wait_seconds:
-            raise RuntimeError(
-                f"Instagram media container {container_id} timed out after {max_wait_seconds:.0f}s "
-                f"(last status_code={status_code or 'UNKNOWN'} status={status_detail or 'unknown'})"
+
+        # Step 2: Poll container processing status until FINISHED
+        status_query = urllib.parse.urlencode(
+            {"fields": "status_code,status", "access_token": token}
+        )
+        status_url = f"{graph_base}/{container_id}?{status_query}"
+        started = time.monotonic()
+        while True:
+            status_resp = _http_json(
+                status_url,
+                method="GET",
+                headers={"Accept": "application/json"},
+                timeout=30,
+                secrets=secrets,
             )
-        sleep_fn(poll_interval)
+            status_code = str(status_resp.get("status_code", "")).strip().upper()
+            status_detail = str(status_resp.get("status", "")).strip()
+            if status_code == "FINISHED":
+                break
+            if status_code in {"ERROR", "EXPIRED"}:
+                raise RuntimeError(
+                    f"Instagram media container {container_id} failed with "
+                    f"status_code={status_code} status={status_detail or 'unknown'}: "
+                    f"{json.dumps(status_resp)}"
+                )
+            if time.monotonic() - started >= max_wait_seconds:
+                raise RuntimeError(
+                    f"Instagram media container {container_id} timed out after {max_wait_seconds:.0f}s "
+                    f"(last status_code={status_code or 'UNKNOWN'} status={status_detail or 'unknown'})"
+                )
+            sleep_fn(poll_interval)
 
-    # Step 3: Publish finished media container
-    publish_url = f"{graph_base}/{ig_account_id}/media_publish"
-    publish_payload = urllib.parse.urlencode(
-        {"creation_id": container_id, "access_token": token}
-    ).encode("utf-8")
-    publish_resp = _http_json(
-        publish_url,
-        method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        data=publish_payload,
-        timeout=60,
-        secrets=secrets,
-    )
-    media_id = str(publish_resp.get("id", "")).strip()
-    if not media_id:
-        raise RuntimeError("Instagram media_publish returned no published media ID")
+        # Step 3: Publish finished media container
+        publish_url = f"{graph_base}/{ig_account_id}/media_publish"
+        publish_payload = urllib.parse.urlencode(
+            {"creation_id": container_id, "access_token": token}
+        ).encode("utf-8")
+        publish_resp = _http_json(
+            publish_url,
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data=publish_payload,
+            timeout=60,
+            secrets=secrets,
+        )
+        media_id = str(publish_resp.get("id", "")).strip()
+        if not media_id:
+            raise RuntimeError("Instagram media_publish returned no published media ID")
 
-    return {
-        "media_id": media_id,
-        "container_id": container_id,
-        "video_url": direct_url,
-        "status": "published",
-    }
+        return {
+            "media_id": media_id,
+            "container_id": container_id,
+            "video_url": direct_url,
+            "status": "published",
+        }
+    finally:
+        if staged_asset_id is not None and staged_repo and staged_token:
+            try:
+                delete_github_release_asset(staged_repo, staged_token, staged_asset_id)
+                print(f"Cleaned up temporary GitHub Release asset {staged_asset_id}")
+            except Exception as cleanup_exc:
+                safe_cleanup_err = redact_secrets(cleanup_exc, secrets)
+                print(
+                    f"WARNING: Failed to delete temporary GitHub Release asset "
+                    f"{staged_asset_id}: {safe_cleanup_err}",
+                    file=sys.stderr,
+                )
 
 
 def deliver_review_to_telegram(
