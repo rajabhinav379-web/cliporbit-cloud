@@ -38,7 +38,7 @@ class InstagramReelsPublisherTests(unittest.TestCase):
             "output": {"minimum_duration_seconds": 30, "maximum_duration_seconds": 60},
             "publishing": {
                 "enabled": True,
-                "instagram_graph_api_version": "v27.0",
+                "instagram_graph_api_version": "v22.0",
                 "destinations": {
                     "youtube": {"enabled": True, "publisher_channel_id": "UC_TEST"},
                     "instagram": {"enabled": True},
@@ -58,10 +58,14 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                 self.assertEqual(parsed["video_url"], ["https://cdn.example.com/clip.mp4"])
                 self.assertEqual(parsed["share_to_feed"], ["true"])
                 self.assertEqual(parsed["caption"], ["Great hook\n\n#Business #Reels"])
+                self.assertNotIn("upload_type", parsed)
                 return {"id": "container_123"}
-            if "container_123?fields=status_code" in url:
+            if "container_123?" in url and "fields=status_code%2Cstatus" in url:
                 poll_count = sum(1 for c in calls if "fields=status_code" in c[1])
-                return {"status_code": "IN_PROGRESS" if poll_count == 1 else "FINISHED"}
+                return {
+                    "status_code": "IN_PROGRESS" if poll_count == 1 else "FINISHED",
+                    "status": "In progress" if poll_count == 1 else "Finished",
+                }
             if url.endswith("/17841400000000/media_publish"):
                 parsed = urllib.parse.parse_qs(data.decode("utf-8"))
                 self.assertEqual(parsed["creation_id"], ["container_123"])
@@ -82,17 +86,25 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                 "Great hook\n\n#Business #Reels",
                 self._campaign(),
                 video_url="https://cdn.example.com/clip.mp4",
-                poll_interval=15.0,
                 sleep_fn=lambda s: sleeps.append(s),
             )
 
-        self.assertEqual(res, {"media_id": "media_999", "container_id": "container_123", "status": "published"})
-        self.assertEqual(sleeps, [15.0])
+        self.assertEqual(
+            res,
+            {
+                "media_id": "media_999",
+                "container_id": "container_123",
+                "video_url": "https://cdn.example.com/clip.mp4",
+                "status": "published",
+            },
+        )
+        self.assertEqual(sleeps, [5.0])
         self.assertEqual(len(calls), 4)
-        self.assertTrue(calls[0][1].startswith("https://graph.facebook.com/v27.0/"))
+        self.assertTrue(calls[0][1].startswith("https://graph.facebook.com/v22.0/"))
 
-    def test_upload_instagram_resumable_local_file_flow_uses_returned_uri_and_ffmpeg_normalization(self):
-        calls = []
+    def test_upload_instagram_local_file_normalizes_uploads_to_tmpfiles_and_publishes(self):
+        graph_calls = []
+        raw_calls = []
         ffmpeg_cmds = []
 
         def fake_which(exe):
@@ -104,30 +116,35 @@ class InstagramReelsPublisherTests(unittest.TestCase):
             out_path.write_bytes(b"normalized-mp4-bytes")
             return types.SimpleNamespace(returncode=0)
 
+        def fake_raw(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None, follow_redirects=False):
+            raw_calls.append((method, url, headers or {}, data))
+            if url == "https://tmpfiles.org/api/v1/upload" and method == "POST":
+                self.assertIn(b"normalized-mp4-bytes", data)
+                return 200, {"content-type": "application/json"}, json.dumps(
+                    {"status": "success", "data": {"url": "https://tmpfiles.org/123456/clip.mp4"}}
+                )
+            if url == "https://tmpfiles.org/dl/123456/clip.mp4" and method == "HEAD":
+                return 200, {"content-type": "video/mp4"}, ""
+            raise AssertionError(f"Unexpected temp host call: {method} {url}")
+
         def fake_http(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None):
-            calls.append((method, url, headers or {}, data))
-            if url.endswith("/17841400000000/media"):
+            graph_calls.append((method, url, headers or {}, data))
+            self.assertNotIn("rupload.facebook.com", url)
+            if url == "https://graph.facebook.com/v22.0/17841400000000/media":
                 parsed = urllib.parse.parse_qs(data.decode("utf-8"))
                 self.assertEqual(parsed["media_type"], ["REELS"])
-                self.assertEqual(parsed["upload_type"], ["resumable"])
+                self.assertEqual(parsed["video_url"], ["https://tmpfiles.org/dl/123456/clip.mp4"])
                 self.assertEqual(parsed["share_to_feed"], ["true"])
-                return {
-                    "id": "cont_resumable_1",
-                    "uri": "https://rupload.facebook.com/ig-api-upload/v27.0/returned_uri_id",
-                }
-            if url == "https://rupload.facebook.com/ig-api-upload/v27.0/returned_uri_id":
-                self.assertEqual(headers["Authorization"], "OAuth IG_SECRET_TOKEN_ABC")
-                self.assertEqual(headers["offset"], "0")
-                self.assertEqual(headers["file_size"], str(len(b"normalized-mp4-bytes")))
-                self.assertEqual(headers["Content-Type"], "application/octet-stream")
-                self.assertEqual(data, b"normalized-mp4-bytes")
-                self.assertIsInstance(data, bytes)
-                return {"success": True}
-            if url.endswith("/cont_resumable_1?fields=status_code"):
-                return {"status_code": "FINISHED"}
-            if url.endswith("/17841400000000/media_publish"):
-                return {"id": "media_resumable_777"}
-            raise AssertionError(f"Unexpected URL: {url}")
+                self.assertEqual(parsed["access_token"], ["IG_SECRET_TOKEN_ABC"])
+                self.assertNotIn("upload_type", parsed)
+                return {"id": "cont_vid_url_1"}
+            if url.startswith("https://graph.facebook.com/v22.0/cont_vid_url_1?") and "fields=status_code%2Cstatus" in url:
+                return {"status_code": "FINISHED", "status": "Finished"}
+            if url == "https://graph.facebook.com/v22.0/17841400000000/media_publish":
+                parsed = urllib.parse.parse_qs(data.decode("utf-8"))
+                self.assertEqual(parsed["creation_id"], ["cont_vid_url_1"])
+                return {"id": "media_vid_url_777"}
+            raise AssertionError(f"Unexpected Graph API URL: {url}")
 
         with tempfile.TemporaryDirectory() as td:
             mp4 = Path(td) / "clip.mp4"
@@ -140,6 +157,8 @@ class InstagramReelsPublisherTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch.object(
                 publisher.shutil, "which", side_effect=fake_which
             ), patch.object(publisher.subprocess, "run", side_effect=fake_run), patch.object(
+                publisher, "_http_raw", side_effect=fake_raw
+            ), patch.object(
                 publisher, "_http_json", side_effect=fake_http
             ), redirect_stdout(
                 stdout
@@ -152,48 +171,50 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                     sleep_fn=lambda _: None,
                 )
 
-        self.assertEqual(res["media_id"], "media_resumable_777")
-        self.assertEqual(res["container_id"], "cont_resumable_1")
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(res["media_id"], "media_vid_url_777")
+        self.assertEqual(res["container_id"], "cont_vid_url_1")
+        self.assertEqual(res["video_url"], "https://tmpfiles.org/dl/123456/clip.mp4")
+        self.assertEqual(len(graph_calls), 3)
+        self.assertEqual([(m, u) for m, u, _, _ in raw_calls], [
+            ("POST", "https://tmpfiles.org/api/v1/upload"),
+            ("HEAD", "https://tmpfiles.org/dl/123456/clip.mp4"),
+        ])
         self.assertEqual(len(ffmpeg_cmds), 1)
         joined = " ".join(ffmpeg_cmds[0])
         self.assertIn("-c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p -r 30", joined)
         self.assertIn("-c:a aac -b:a 128k -ar 44100 -ac 2 -movflags +faststart", joined)
 
-    def test_upload_instagram_resumable_falls_back_when_uri_absent(self):
-        calls = []
+    def test_upload_temp_public_video_falls_back_to_0x0_and_file_io(self):
+        def fake_raw_0x0(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None, follow_redirects=False):
+            if url == "https://tmpfiles.org/api/v1/upload":
+                return 503, {}, "unavailable"
+            if url == "https://0x0.st":
+                return 200, {"content-type": "text/plain"}, "https://0x0.st/AbCd.mp4\n"
+            if url == "https://0x0.st/AbCd.mp4" and method == "HEAD":
+                return 200, {"content-type": "application/octet-stream"}, ""
+            raise AssertionError(f"Unexpected URL: {url}")
 
-        def fake_http(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None):
-            calls.append((method, url, headers or {}, data))
-            if url.endswith("/17841400000000/media"):
-                return {"id": "cont_no_uri"}
-            if url == "https://rupload.facebook.com/ig-api-upload/v27.0/cont_no_uri":
-                self.assertEqual(headers["file_size"], "11")
-                self.assertEqual(data, b"mp4-payload")
-                return {"success": True}
-            if url.endswith("/cont_no_uri?fields=status_code"):
-                return {"status_code": "FINISHED"}
-            if url.endswith("/17841400000000/media_publish"):
-                return {"id": "media_fallback_1"}
+        def fake_raw_fileio(url, *, method="GET", headers=None, data=None, timeout=60, secrets=None, follow_redirects=False):
+            if url == "https://tmpfiles.org/api/v1/upload":
+                return 200, {}, json.dumps({"data": {"url": "https://tmpfiles.org/9/clip.mp4"}})
+            if url == "https://tmpfiles.org/dl/9/clip.mp4" and method == "HEAD":
+                return 200, {"content-type": "text/html"}, ""
+            if url == "https://0x0.st":
+                return 500, {}, "error"
+            if url == "https://file.io":
+                return 200, {}, json.dumps({"success": True, "link": "https://file.io/xyz123"})
+            if url == "https://file.io/xyz123" and method == "HEAD":
+                return 200, {"content-type": "video/mp4"}, ""
             raise AssertionError(f"Unexpected URL: {url}")
 
         with tempfile.TemporaryDirectory() as td:
             mp4 = Path(td) / "clip.mp4"
             mp4.write_bytes(b"mp4-payload")
-            env = {
-                "INSTAGRAM_BUSINESS_ACCOUNT_ID": "17841400000000",
-                "INSTAGRAM_ACCESS_TOKEN": "IG_SECRET_TOKEN_ABC",
-            }
-            stdout = io.StringIO()
-            with patch.dict(os.environ, env, clear=True), patch.object(
-                publisher.shutil, "which", return_value=None
-            ), patch.object(publisher, "_http_json", side_effect=fake_http), redirect_stdout(stdout):
-                res = publisher.upload_instagram(
-                    mp4, "Title", "Caption #Reels", self._campaign(), sleep_fn=lambda _: None
-                )
-
-        self.assertEqual(res["media_id"], "media_fallback_1")
-        self.assertEqual(len(calls), 4)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(publisher, "_http_raw", side_effect=fake_raw_0x0), redirect_stdout(stdout), patch("sys.stderr", stderr):
+                self.assertEqual(publisher.upload_temp_public_video(mp4), "https://0x0.st/AbCd.mp4")
+            with patch.object(publisher, "_http_raw", side_effect=fake_raw_fileio), redirect_stdout(stdout), patch("sys.stderr", stderr):
+                self.assertEqual(publisher.upload_temp_public_video(mp4), "https://file.io/xyz123")
 
     def test_upload_instagram_raises_on_error_or_expired_status(self):
         for bad_status in ("ERROR", "EXPIRED"):
@@ -201,7 +222,7 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                 if url.endswith("/media"):
                     return {"id": "cont_bad"}
                 if "fields=status_code" in url:
-                    return {"status_code": bad_status}
+                    return {"status_code": bad_status, "status": "Video codec unsupported"}
                 raise AssertionError("Should not publish failed container")
 
             env = {
@@ -221,6 +242,7 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                         sleep_fn=lambda _: None,
                     )
             self.assertIn(bad_status, str(ctx.exception))
+            self.assertIn("Video codec unsupported", str(ctx.exception))
             self.assertNotIn("IG_SECRET_ERR", str(ctx.exception))
 
     def test_upload_instagram_times_out_cleanly(self):

@@ -12,6 +12,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from engine.send_telegram_review import (  # noqa: E402
     MAX_MESSAGE_CHARS,
+    encode_multipart_form,
     redact_secrets,
     send_package_to_telegram,
     telegram_request,
@@ -131,9 +132,10 @@ def upload_facebook(path,title,description,campaign):
     if finish.json().get("success") is not True:raise RuntimeError("Meta publishing phase was not confirmed")
     return {"video_id":vid,"status":"publish_requested","note":"Check Page content for final processing status"}
 
-INSTAGRAM_GRAPH_API_VERSION = "v27.0"
-INSTAGRAM_POLL_INTERVAL_SECONDS = 15.0
+INSTAGRAM_GRAPH_API_VERSION = "v22.0"
+INSTAGRAM_POLL_INTERVAL_SECONDS = 5.0
 INSTAGRAM_MAX_WAIT_SECONDS = 300.0
+ALLOWED_PUBLIC_VIDEO_CONTENT_TYPES = ("video/mp4", "application/octet-stream")
 
 
 def _publish_secrets() -> list[str]:
@@ -152,6 +154,83 @@ def _publish_secrets() -> list[str]:
     ]
 
 
+def _http_raw(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    data: bytes | None = None,
+    timeout: int = 60,
+    secrets: list[str] | None = None,
+    follow_redirects: bool = False,
+) -> tuple[int, dict[str, str], str]:
+    """Perform an HTTP request returning (status_code, lowercased_headers, body_text)."""
+    req_headers = {"User-Agent": "ClipOrbit-Studio"}
+    if headers:
+        req_headers.update(headers)
+    secret_list = secrets if secrets is not None else _publish_secrets()
+    current_url = url
+    max_hops = 5 if follow_redirects else 0
+
+    for _ in range(max_hops + 1):
+        parsed = urllib.parse.urlparse(current_url)
+        host = parsed.netloc
+        safe_url = redact_secrets(f"{parsed.scheme}://{parsed.netloc}{parsed.path}", secret_list)
+        try:
+            try:
+                import requests
+
+                resp = requests.request(
+                    method=method,
+                    url=current_url,
+                    headers=req_headers,
+                    data=data,
+                    timeout=timeout,
+                    allow_redirects=follow_redirects,
+                )
+                return (
+                    resp.status_code,
+                    {str(k).lower(): str(v) for k, v in resp.headers.items()},
+                    resp.text,
+                )
+            except ImportError:
+                path_with_query = parsed.path or "/"
+                if parsed.query:
+                    path_with_query = f"{path_with_query}?{parsed.query}"
+                conn_cls = (
+                    http.client.HTTPSConnection
+                    if parsed.scheme == "https"
+                    else http.client.HTTPConnection
+                )
+                conn = (
+                    conn_cls(host, timeout=timeout, context=ssl.create_default_context())
+                    if parsed.scheme == "https"
+                    else conn_cls(host, timeout=timeout)
+                )
+                try:
+                    conn.request(method, path_with_query, body=data, headers=req_headers)
+                    resp = conn.getresponse()
+                    status_code = resp.status
+                    resp_headers = {str(k).lower(): str(v) for k, v in resp.getheaders()}
+                    body_text = "" if method == "HEAD" else resp.read().decode("utf-8", errors="replace")
+                finally:
+                    conn.close()
+                if follow_redirects and status_code in {301, 302, 303, 307, 308}:
+                    loc = resp_headers.get("location", "").strip()
+                    if loc:
+                        current_url = urllib.parse.urljoin(current_url, loc)
+                        continue
+                return status_code, resp_headers, body_text
+        except Exception as exc:
+            safe_err = redact_secrets(exc, secret_list)
+            print(f"ERROR: {method} {safe_url} failed ({type(exc).__name__}): {safe_err}", file=sys.stderr)
+            raise RuntimeError(
+                f"HTTP error ({type(exc).__name__}) calling {host}: {safe_err}"
+            ) from None
+
+    raise RuntimeError(f"Too many redirects calling {current_url}")
+
+
 def _http_json(
     url: str,
     *,
@@ -162,54 +241,19 @@ def _http_json(
     secrets: list[str] | None = None,
 ) -> dict[str, Any]:
     """Perform an HTTP request preserving exact header casing and logging full errors."""
-    req_headers = {"User-Agent": "ClipOrbit-Studio"}
-    if headers:
-        req_headers.update(headers)
     secret_list = secrets if secrets is not None else _publish_secrets()
     parsed = urllib.parse.urlparse(url)
     host = parsed.netloc
     safe_url = redact_secrets(f"{parsed.scheme}://{parsed.netloc}{parsed.path}", secret_list)
 
-    status_code = 0
-    raw = ""
-    resp_headers: dict[str, str] = {}
-    try:
-        try:
-            import requests
-
-            resp = requests.request(
-                method=method,
-                url=url,
-                headers=req_headers,
-                data=data,
-                timeout=timeout,
-            )
-            status_code = resp.status_code
-            raw = resp.text
-            resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
-        except ImportError:
-            path_with_query = parsed.path or "/"
-            if parsed.query:
-                path_with_query = f"{path_with_query}?{parsed.query}"
-            conn = http.client.HTTPSConnection(
-                host,
-                timeout=timeout,
-                context=ssl.create_default_context(),
-            )
-            try:
-                conn.request(method, path_with_query, body=data, headers=req_headers)
-                resp = conn.getresponse()
-                status_code = resp.status
-                raw = resp.read().decode("utf-8", errors="replace")
-                resp_headers = {str(k).lower(): str(v) for k, v in resp.getheaders()}
-            finally:
-                conn.close()
-    except Exception as exc:
-        safe_err = redact_secrets(exc, secret_list)
-        print(f"ERROR: {method} {safe_url} failed ({type(exc).__name__}): {safe_err}", file=sys.stderr)
-        raise RuntimeError(
-            f"HTTP error ({type(exc).__name__}) calling {host}: {safe_err}"
-        ) from None
+    status_code, resp_headers, raw = _http_raw(
+        url,
+        method=method,
+        headers=headers,
+        data=data,
+        timeout=timeout,
+        secrets=secret_list,
+    )
 
     if status_code < 200 or status_code >= 300:
         safe_body = redact_secrets(raw, secret_list)
@@ -237,6 +281,98 @@ def _http_json(
         safe_body = redact_secrets(raw, secret_list)
         print(f"ERROR: {method} {safe_url} invalid JSON (HTTP {status_code}): {safe_body}", file=sys.stderr)
         raise RuntimeError(f"Invalid JSON (HTTP {status_code}) from {host}: {exc}") from None
+
+
+def _normalize_tmpfiles_url(raw_url: str) -> str:
+    """Normalize https://tmpfiles.org/<id>/<name> to https://tmpfiles.org/dl/<id>/<name>."""
+    cleaned = str(raw_url or "").strip()
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.netloc.lower() == "tmpfiles.org":
+        path = parsed.path or ""
+        if not path.startswith("/dl/"):
+            path = "/dl" + (path if path.startswith("/") else f"/{path}")
+        return f"https://tmpfiles.org{path}"
+    if cleaned.startswith("http://"):
+        return "https://" + cleaned[len("http://"):]
+    return cleaned
+
+
+def verify_public_video_url(url: str) -> None:
+    """Verify via HEAD request that a hosted video URL returns HTTP 200 and video content-type."""
+    if not url.startswith("https://"):
+        raise RuntimeError(f"Hosted video URL must use HTTPS: {url}")
+    status_code, resp_headers, _ = _http_raw(
+        url,
+        method="HEAD",
+        timeout=30,
+        follow_redirects=True,
+    )
+    if status_code != 200:
+        raise RuntimeError(f"HEAD {url} returned HTTP {status_code} (expected 200)")
+    content_type = resp_headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type not in ALLOWED_PUBLIC_VIDEO_CONTENT_TYPES:
+        raise RuntimeError(
+            f"HEAD {url} returned unsupported Content-Type {content_type or 'missing'!r}"
+        )
+
+
+def upload_temp_public_video(video_path: Path) -> str:
+    """Upload MP4 to a temporary direct-download host and verify via HEAD."""
+    if not video_path.is_file() or os.path.getsize(video_path) <= 0:
+        raise ValueError(f"Temporary video missing or empty: {video_path}")
+
+    body, content_type_header = encode_multipart_form(
+        {},
+        file_field="file",
+        file_path=video_path,
+        content_type="video/mp4",
+    )
+
+    hosts = (
+        ("tmpfiles.org", "https://tmpfiles.org/api/v1/upload"),
+        ("0x0.st", "https://0x0.st"),
+        ("file.io", "https://file.io"),
+    )
+    errors: list[str] = []
+
+    for host_name, upload_endpoint in hosts:
+        try:
+            status_code, _, raw = _http_raw(
+                upload_endpoint,
+                method="POST",
+                headers={"Content-Type": content_type_header},
+                data=body,
+                timeout=300,
+            )
+            if status_code < 200 or status_code >= 300:
+                raise RuntimeError(f"HTTP {status_code}: {raw[:300]}")
+
+            if host_name == "tmpfiles.org":
+                payload = json.loads(raw)
+                raw_url = str((payload.get("data") or {}).get("url") or "").strip()
+                direct_url = _normalize_tmpfiles_url(raw_url)
+            elif host_name == "0x0.st":
+                direct_url = raw.strip().splitlines()[0].strip() if raw.strip() else ""
+            else:
+                payload = json.loads(raw)
+                if payload.get("success") is False:
+                    raise RuntimeError(f"file.io rejected upload: {raw[:300]}")
+                direct_url = str(payload.get("link") or "").strip()
+
+            if not direct_url:
+                raise RuntimeError(f"{host_name} returned no download URL")
+
+            verify_public_video_url(direct_url)
+            print(f"Hosted normalized Reel on {host_name}: {direct_url}")
+            return direct_url
+        except Exception as exc:
+            err_msg = f"{host_name}: {exc}"
+            errors.append(err_msg)
+            print(f"WARNING: Temporary video host failed ({err_msg})", file=sys.stderr)
+
+    raise RuntimeError(
+        "Failed to upload temporary public video to all hosts: " + "; ".join(errors)
+    )
 
 
 def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
@@ -322,7 +458,7 @@ def upload_instagram(
     max_wait_seconds: float = INSTAGRAM_MAX_WAIT_SECONDS,
     sleep_fn: Any = time.sleep,
 ) -> dict[str, Any]:
-    """Publish a Reel via Meta Instagram Graph API v27.0 3-step container flow."""
+    """Publish a Reel via Meta Instagram Graph API v22.0 video_url container flow."""
     ig_account_id = os.environ.get("INSTAGRAM_BUSINESS_ACCOUNT_ID", "").strip()
     token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
     if not ig_account_id or not token:
@@ -342,107 +478,69 @@ def upload_instagram(
     caption_text = (description or title).strip()[:2200]
     create_url = f"{graph_base}/{ig_account_id}/media"
 
-    public_url = str(video_url or "").strip()
-    if public_url:
-        if not public_url.startswith("https://"):
+    direct_url = str(video_url or "").strip()
+    if direct_url:
+        if not direct_url.startswith("https://"):
             raise ValueError("Instagram public video_url must use HTTPS")
-        create_payload = urllib.parse.urlencode(
-            {
-                "media_type": "REELS",
-                "video_url": public_url,
-                "caption": caption_text,
-                "share_to_feed": "true",
-                "access_token": token,
-            }
-        ).encode("utf-8")
-        container_resp = _http_json(
-            create_url,
-            method="POST",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            data=create_payload,
-            timeout=60,
-            secrets=secrets,
-        )
-        container_id = str(container_resp.get("id", "")).strip()
-        if not container_id:
-            raise RuntimeError("Instagram media container creation returned no container ID")
     else:
         if not path.is_file() or os.path.getsize(path) <= 0:
             raise ValueError(f"Instagram upload video missing or empty: {path}")
         with tempfile.TemporaryDirectory(prefix="cliporbit-ig-") as tmp_dir:
             upload_path = _normalize_video_for_instagram(path, Path(tmp_dir))
-            file_size = os.path.getsize(upload_path)
-            with open(upload_path, "rb") as f:
-                video_bytes = f.read()
+            direct_url = upload_temp_public_video(upload_path)
 
-        create_payload = urllib.parse.urlencode(
-            {
-                "media_type": "REELS",
-                "upload_type": "resumable",
-                "caption": caption_text,
-                "share_to_feed": "true",
-                "access_token": token,
-            }
-        ).encode("utf-8")
-        container_resp = _http_json(
-            create_url,
-            method="POST",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            data=create_payload,
-            timeout=60,
-            secrets=secrets,
+    # Step 1: Create REELS media container with public video_url
+    create_payload = urllib.parse.urlencode(
+        {
+            "media_type": "REELS",
+            "video_url": direct_url,
+            "caption": caption_text,
+            "share_to_feed": "true",
+            "access_token": token,
+        }
+    ).encode("utf-8")
+    container_resp = _http_json(
+        create_url,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        data=create_payload,
+        timeout=60,
+        secrets=secrets,
+    )
+    container_id = str(container_resp.get("id", "")).strip()
+    if not container_id:
+        raise RuntimeError(
+            f"Instagram media container creation returned no container ID: {json.dumps(container_resp)}"
         )
-        container_id = str(container_resp.get("id", "")).strip()
-        if not container_id:
-            raise RuntimeError(
-                f"Instagram resumable container creation returned no container ID: {json.dumps(container_resp)}"
-            )
-        raw_uri = str(container_resp.get("uri") or "").strip()
-        upload_uri = (
-            raw_uri
-            if raw_uri.startswith("https://")
-            else f"https://rupload.facebook.com/ig-api-upload/{version}/{container_id}"
-        )
-        print(f"Instagram rupload POST {upload_uri} | file_size={file_size}")
-        upload_resp = _http_json(
-            upload_uri,
-            method="POST",
-            headers={
-                "Authorization": f"OAuth {token}",
-                "offset": "0",
-                "file_size": str(file_size),
-                "Content-Type": "application/octet-stream",
-            },
-            data=video_bytes,
-            timeout=900,
-            secrets=secrets,
-        )
-        if upload_resp.get("success") is False:
-            raise RuntimeError(f"Instagram resumable binary upload rejected: {json.dumps(upload_resp)}")
 
     # Step 2: Poll container processing status until FINISHED
-    status_url = f"{graph_base}/{container_id}?fields=status_code"
+    status_query = urllib.parse.urlencode(
+        {"fields": "status_code,status", "access_token": token}
+    )
+    status_url = f"{graph_base}/{container_id}?{status_query}"
     started = time.monotonic()
     while True:
         status_resp = _http_json(
             status_url,
             method="GET",
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            headers={"Accept": "application/json"},
             timeout=30,
             secrets=secrets,
         )
         status_code = str(status_resp.get("status_code", "")).strip().upper()
+        status_detail = str(status_resp.get("status", "")).strip()
         if status_code == "FINISHED":
             break
         if status_code in {"ERROR", "EXPIRED"}:
             raise RuntimeError(
-                f"Instagram media container {container_id} failed with status_code={status_code}: "
+                f"Instagram media container {container_id} failed with "
+                f"status_code={status_code} status={status_detail or 'unknown'}: "
                 f"{json.dumps(status_resp)}"
             )
         if time.monotonic() - started >= max_wait_seconds:
             raise RuntimeError(
                 f"Instagram media container {container_id} timed out after {max_wait_seconds:.0f}s "
-                f"(last status_code={status_code or 'UNKNOWN'})"
+                f"(last status_code={status_code or 'UNKNOWN'} status={status_detail or 'unknown'})"
             )
         sleep_fn(poll_interval)
 
@@ -466,6 +564,7 @@ def upload_instagram(
     return {
         "media_id": media_id,
         "container_id": container_id,
+        "video_url": direct_url,
         "status": "published",
     }
 
