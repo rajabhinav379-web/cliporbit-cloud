@@ -63,13 +63,20 @@
       "completed_at": "2026-12-07T20:09:54.308082+00:00"
     },
     "CO-FIRST-PRESS-007:instagram": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-FIRST-PRESS-007",
       "platform": "instagram",
       "started_at": "2026-12-09T15:30:13.463984+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "48315898189"
+      "source_run_id": "48315898189",
+      "result": {
+        "media_id": "18115101878240722",
+        "container_id": "18003132935831253",
+        "video_url": "https://github.com/rajabhinav379-web/cliporbit-cloud/releases/download/ig-staging-temp/CO-FIRST-PRESS-007-ig-reels-69e74a47.mp4",
+        "status": "published"
+      },
+      "completed_at": "2026-12-09T15:31:41.411746+00:00"
     }
   },
-  "updated_at": "2026-12-09T15:30:13.463984+00:00"
+  "updated_at": "2026-12-09T15:31:41.411746+00:00"
 }
