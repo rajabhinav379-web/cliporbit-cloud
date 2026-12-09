@@ -61,7 +61,15 @@
         "status": "uploaded"
       },
       "completed_at": "2026-12-07T20:09:54.308082+00:00"
+    },
+    "CO-FIRST-PRESS-007:instagram": {
+      "status": "upload_started",
+      "candidate_id": "CO-FIRST-PRESS-007",
+      "platform": "instagram",
+      "started_at": "2026-12-09T15:30:13.463984+00:00",
+      "actor": "rajabhinav379-web",
+      "source_run_id": "48315898189"
     }
   },
-  "updated_at": "2026-12-09T15:18:13.473285+00:00"
+  "updated_at": "2026-12-09T15:30:13.463984+00:00"
 }
