@@ -3,9 +3,9 @@ name: ClipOrbit Campaign Pipeline
 
 on:
   schedule:
-    - cron: "30 3 * * *"   # 09:00 AM IST
-    - cron: "30 9 * * *"   # 03:00 PM IST
-    - cron: "30 14 * * *"  # 08:00 PM IST
+    - cron: "45 4 * * *"   # 10:15 AM IST (04:45 UTC)
+    - cron: "45 9 * * *"   # 03:15 PM IST (09:45 UTC)
+    - cron: "45 14 * * *"  # 08:15 PM IST (14:45 UTC)
   workflow_dispatch:
     inputs:
       campaign_id:

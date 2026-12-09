@@ -2,9 +2,9 @@ name: ClipOrbit Campaign Processing and Review
 
 on:
   schedule:
-    - cron: "30 3 * * *"   # 09:00 AM IST
-    - cron: "30 9 * * *"   # 03:00 PM IST
-    - cron: "30 14 * * *"  # 08:00 PM IST
+    - cron: "15 4 * * *"   # 09:45 AM IST (04:15 UTC)
+    - cron: "15 9 * * *"   # 02:45 PM IST (09:15 UTC)
+    - cron: "15 14 * * *"  # 07:45 PM IST (14:15 UTC)
   workflow_dispatch:
     inputs:
       campaign_id:

@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Sync owner approval/rejection clicks or commands from Telegram into approvals/<campaign>.json.
+
+Skips cleanly if TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID are unset.
+Never approves unknown candidate IDs, mismatched run IDs, or unauthorized chat IDs.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from engine.send_telegram_review import redact_secrets, telegram_request  # noqa: E402
+
+TEXT_CMD_RE = re.compile(
+    r"^\s*/?(approve|reject)\s+([A-Z0-9][A-Z0-9_-]{2,40})\b(?:\s+(.*))?$",
+    re.IGNORECASE,
+)
+
+
+def _gh_api(url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+            "User-Agent": "ClipOrbit-Studio",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise RuntimeError(
+            f"GitHub API HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')[:300]}"
+        ) from None
+
+
+def parse_telegram_update(
+    update: dict[str, Any],
+    allowed_chat_id: str,
+    expected_run_id: str,
+    valid_cids: set[str],
+) -> tuple[str, str, str, str | None] | None:
+    """Parse one Telegram update into (candidate_id, decision, notes, callback_query_id) or None."""
+    cb = update.get("callback_query")
+    if isinstance(cb, dict):
+        msg = cb.get("message") or {}
+        chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
+        if chat_id != allowed_chat_id:
+            return None
+        raw_data = str(cb.get("data", "")).strip()
+        parts = raw_data.split("|", 2)
+        if len(parts) != 3:
+            return None
+        action, run_id, cid = parts
+        if run_id and expected_run_id and run_id != expected_run_id:
+            return None
+        if cid not in valid_cids:
+            return None
+        if action == "ap":
+            return cid, "approved", "Approved via Telegram button", str(cb.get("id", ""))
+        if action == "rj":
+            return cid, "rejected", "Rejected via Telegram button", str(cb.get("id", ""))
+        return None
+
+    msg = update.get("message")
+    if isinstance(msg, dict):
+        chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
+        if chat_id != allowed_chat_id:
+            return None
+        text = str(msg.get("text", "")).strip()
+        match = TEXT_CMD_RE.match(text)
+        if not match:
+            return None
+        verb, raw_cid, extra_notes = match.groups()
+        cid = raw_cid.upper()
+        if cid not in valid_cids:
+            return None
+        decision = "approved" if verb.lower() == "approve" else "rejected"
+        notes = (extra_notes or "").strip()[:2000] or f"{decision.title()} via Telegram message"
+        return cid, decision, notes, None
+
+    return None
+
+
+def sync_approvals(
+    *,
+    campaign_id: str,
+    manifest_path: Path,
+    approvals_path: Path,
+    reviewer: str = "telegram-owner",
+    ref: str = "main",
+    github_token: str = "",
+    github_repo: str = "",
+) -> dict[str, Any]:
+    """Poll Telegram updates and record valid owner decisions into approvals/<campaign>.json."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    secrets = [s for s in (token, chat_id, github_token) if s]
+
+    if not token or not chat_id:
+        print("Telegram approval sync skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not set.")
+        return {"status": "skipped", "recorded": []}
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if str(manifest.get("campaign_id", "")) != campaign_id:
+        raise ValueError("Manifest campaign_id mismatch")
+    run_id = str(manifest.get("source_run_id", "")).strip()
+    if not run_id:
+        raise ValueError("Manifest missing source_run_id")
+    valid_cids = {str(c.get("candidate_id", "")) for c in manifest.get("clips") or [] if c.get("candidate_id")}
+    if not valid_cids:
+        return {"status": "empty_manifest", "recorded": []}
+
+    updates_resp = telegram_request(
+        token,
+        "getUpdates",
+        {"timeout": 0, "allowed_updates": ["callback_query", "message"]},
+        timeout=30,
+        secrets=secrets,
+    )
+    updates = list(updates_resp.get("result") or [])
+    if not updates:
+        print("No pending Telegram approval updates.")
+        return {"status": "no_updates", "recorded": []}
+
+    parsed_decisions: dict[str, dict[str, str]] = {}
+    callback_acks: list[tuple[str, str]] = []
+    max_update_id = 0
+
+    for upd in updates:
+        try:
+            uid = int(upd.get("update_id", 0))
+            if uid > max_update_id:
+                max_update_id = uid
+        except (TypeError, ValueError):
+            pass
+        parsed = parse_telegram_update(upd, chat_id, run_id, valid_cids)
+        if not parsed:
+            continue
+        cid, decision, notes, cb_id = parsed
+        parsed_decisions[cid] = {
+            "candidate_id": cid,
+            "decision": decision,
+            "notes": notes,
+        }
+        if cb_id:
+            callback_acks.append((cb_id, f"{cid}: {decision}"))
+
+    if max_update_id:
+        try:
+            telegram_request(
+                token,
+                "getUpdates",
+                {"offset": max_update_id + 1, "timeout": 0},
+                timeout=15,
+                secrets=secrets,
+            )
+        except Exception as exc:
+            print(f"WARNING: Telegram offset ack failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
+
+    for cb_id, ack_text in callback_acks:
+        try:
+            telegram_request(
+                token,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": ack_text[:180]},
+                timeout=15,
+                secrets=secrets,
+            )
+        except Exception as exc:
+            print(f"WARNING: answerCallbackQuery failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
+
+    if not parsed_decisions:
+        print("No matching Telegram approval decisions for this package.")
+        return {"status": "no_matching_decisions", "recorded": []}
+
+    now = datetime.now(timezone.utc).isoformat()
+    if approvals_path.is_file():
+        ledger = json.loads(approvals_path.read_text(encoding="utf-8"))
+    else:
+        ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}}
+
+    decisions_map = ledger.setdefault("decisions", {})
+    recorded: list[dict[str, str]] = []
+    for cid, item in parsed_decisions.items():
+        entry = {
+            "candidate_id": cid,
+            "decision": item["decision"],
+            "notes": item["notes"],
+            "reviewer": reviewer,
+            "reviewed_at": now,
+            "source_run_id": run_id,
+        }
+        decisions_map[cid] = entry
+        recorded.append(entry)
+    ledger["updated_at"] = now
+
+    approvals_path.parent.mkdir(parents=True, exist_ok=True)
+    approvals_path.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+
+    if github_token and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github_repo):
+        rel_path = f"approvals/{campaign_id}.json"
+        api_url = f"https://api.github.com/repos/{github_repo}/contents/{rel_path}"
+        remote = _gh_api(f"{api_url}?ref={ref}", github_token)
+        sha = remote.get("sha") if remote else None
+        if remote and remote.get("content"):
+            remote_ledger = json.loads(base64.b64decode(remote["content"]).decode("utf-8"))
+            remote_ledger.setdefault("decisions", {}).update({r["candidate_id"]: r for r in recorded})
+            remote_ledger["updated_at"] = now
+            ledger_to_push = remote_ledger
+        else:
+            ledger_to_push = ledger
+        body: dict[str, Any] = {
+            "message": f"Record Telegram review approvals for {campaign_id}",
+            "content": base64.b64encode((json.dumps(ledger_to_push, indent=2) + "\n").encode("utf-8")).decode("ascii"),
+            "branch": ref,
+        }
+        if sha:
+            body["sha"] = sha
+        _gh_api(api_url, github_token, method="PUT", payload=body)
+        approvals_path.write_text(json.dumps(ledger_to_push, indent=2) + "\n", encoding="utf-8")
+
+    for r in recorded:
+        print(f"TELEGRAM APPROVAL RECORDED: {r['candidate_id']} -> {r['decision']} (run {run_id})")
+    return {"status": "recorded", "recorded": recorded}
+
+
+def find_latest_review_package_run_id(repo: str, github_token: str) -> str | None:
+    """Find the newest completed workflow run ID that has an active review-package artifact."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("Invalid GITHUB_REPOSITORY")
+    if not github_token:
+        raise RuntimeError("Missing GITHUB_TOKEN")
+
+    runs_resp = _gh_api(
+        f"https://api.github.com/repos/{repo}/actions/runs?status=completed&per_page=50",
+        github_token,
+    ) or {}
+    completed_ids = {
+        str(r.get("id"))
+        for r in runs_resp.get("workflow_runs") or []
+        if r.get("id") is not None
+    }
+
+    artifacts_resp = _gh_api(
+        f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=100",
+        github_token,
+    ) or {}
+    candidates: list[tuple[str, str]] = []
+    prefix = "cliporbit-review-package-"
+    for art in artifacts_resp.get("artifacts") or []:
+        if art.get("expired") is True:
+            continue
+        name = str(art.get("name") or "")
+        if not name.startswith(prefix):
+            continue
+        run_id = name[len(prefix):]
+        if not run_id.isdigit():
+            continue
+        if completed_ids and run_id not in completed_ids:
+            continue
+        candidates.append((str(art.get("created_at") or ""), run_id))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], int(item[1])), reverse=True)
+    return candidates[0][1]
+
+
+def plan_pending_uploads(
+    *,
+    campaign_path: Path,
+    manifest_path: Path,
+    approvals_path: Path,
+    publishing_path: Path,
+    platforms: list[str] | None = None,
+) -> dict[str, list[str]]:
+    """Compute approved, not-yet-published candidate IDs per enabled destination."""
+    import yaml
+
+    campaign = yaml.safe_load(campaign_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    approvals = (
+        json.loads(approvals_path.read_text(encoding="utf-8"))
+        if approvals_path.is_file()
+        else {"decisions": {}}
+    )
+    ledger = (
+        json.loads(publishing_path.read_text(encoding="utf-8"))
+        if publishing_path.is_file()
+        else {"uploads": {}}
+    )
+
+    run_id = str(manifest.get("source_run_id", "")).strip()
+    destinations = campaign.get("publishing", {}).get("destinations", {})
+    target_platforms = platforms or ["youtube", "instagram"]
+    decisions = approvals.get("decisions") or {}
+    uploads = ledger.get("uploads") or {}
+
+    plan: dict[str, list[str]] = {}
+    for plat in target_platforms:
+        if destinations.get(plat, {}).get("enabled") is not True:
+            continue
+        pending: list[str] = []
+        for clip in manifest.get("clips") or []:
+            cid = str(clip.get("candidate_id", "")).strip()
+            if not cid:
+                continue
+            dec = decisions.get(cid) or {}
+            if dec.get("decision") != "approved" or str(dec.get("source_run_id", "")) != run_id:
+                continue
+            if not dec.get("reviewer") or not dec.get("reviewed_at"):
+                continue
+            state = str((uploads.get(f"{cid}:{plat}") or {}).get("status", "")).strip()
+            if state in {"upload_started", "published", "unknown_manual_review"}:
+                if state in {"upload_started", "unknown_manual_review"}:
+                    print(
+                        f"WARNING: Skipping {cid}:{plat} with prior state={state}; manual review needed",
+                        file=sys.stderr,
+                    )
+                continue
+            pending.append(cid)
+        if pending:
+            plan[plat] = pending
+    return plan
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--campaign", required=False, default="first-press")
+    parser.add_argument("--manifest", required=False, type=Path)
+    parser.add_argument("--approvals", required=False, type=Path)
+    parser.add_argument("--campaign-file", required=False, type=Path)
+    parser.add_argument("--publishing", required=False, type=Path)
+    parser.add_argument("--platforms", default="youtube,instagram")
+    parser.add_argument("--reviewer", default=os.getenv("GITHUB_ACTOR", "telegram-owner"))
+    parser.add_argument("--ref", default="main")
+    parser.add_argument(
+        "--resolve-run-id",
+        action="store_true",
+        help="Print the latest completed review-package run ID and exit.",
+    )
+    parser.add_argument(
+        "--plan-output",
+        type=Path,
+        default=None,
+        help="Optional path to write per-platform pending approved candidate IDs JSON.",
+    )
+    args = parser.parse_args(argv)
+
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    gh_token = os.getenv("GITHUB_TOKEN", "").strip()
+    gh_repo = os.getenv("GITHUB_REPOSITORY", "").strip()
+    secrets = [s for s in (token, chat_id, gh_token) if s]
+
+    try:
+        if args.resolve_run_id:
+            run_id = find_latest_review_package_run_id(gh_repo, gh_token)
+            if run_id:
+                print(run_id)
+            return 0
+
+        if not args.manifest or not args.approvals:
+            parser.error("--manifest and --approvals are required unless --resolve-run-id is used")
+
+        sync_approvals(
+            campaign_id=args.campaign,
+            manifest_path=args.manifest,
+            approvals_path=args.approvals,
+            reviewer=args.reviewer or "telegram-owner",
+            ref=args.ref,
+            github_token=gh_token,
+            github_repo=gh_repo,
+        )
+
+        if args.plan_output is not None:
+            campaign_file = args.campaign_file or Path(f"campaigns/{args.campaign}.yaml")
+            publishing_file = args.publishing or Path(f"publishing/{args.campaign}.json")
+            plat_list = [x.strip().lower() for x in args.platforms.split(",") if x.strip()]
+            plan = plan_pending_uploads(
+                campaign_path=campaign_file,
+                manifest_path=args.manifest,
+                approvals_path=args.approvals,
+                publishing_path=publishing_file,
+                platforms=plat_list,
+            )
+            args.plan_output.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+        return 0
+    except Exception as exc:
+        print(f"ERROR: {redact_secrets(exc, secrets)}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,6 +1,10 @@
 name: ClipOrbit Publish Approved Clips
 
 on:
+  schedule:
+    - cron: "45 4 * * *"   # 10:15 AM IST (04:45 UTC)
+    - cron: "45 9 * * *"   # 03:15 PM IST (09:45 UTC)
+    - cron: "45 14 * * *"  # 08:15 PM IST (14:45 UTC)
   workflow_dispatch:
     inputs:
       campaign_id:
@@ -9,20 +13,22 @@ on:
         default: first-press
         type: string
       source_run_id:
-        description: Processing workflow run ID
-        required: true
+        description: Processing workflow run ID (leave blank to auto-select latest completed package)
+        required: false
+        default: ""
         type: string
       candidate_ids:
-        description: Comma-separated approved candidate IDs
-        required: true
+        description: Comma-separated approved candidate IDs (leave blank to publish all newly approved clips)
+        required: false
+        default: ""
         type: string
       platforms:
         description: Authorized destination(s) (youtube, instagram, facebook), must be enabled in campaign config
         required: true
-        default: youtube
+        default: youtube,instagram
         type: string
       publish_live:
-        description: False is preflight only. True attempts live uploads after every gate passes.
+        description: False is preflight only on manual dispatch. Scheduled runs publish approved clips live.
         required: true
         default: false
         type: boolean
@@ -32,7 +38,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: cliporbit-publish-${{ inputs.campaign_id }}
+  group: cliporbit-publish-${{ inputs.campaign_id || 'first-press' }}
   cancel-in-progress: false
 
 jobs:
@@ -40,13 +46,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Require repository owner
+      - name: Require repository owner on manual dispatch
         env:
           ACTOR: ${{ github.actor }}
           OWNER: ${{ github.repository_owner }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          test "$ACTOR" = "$OWNER" || { echo "Only the repository owner may publish."; exit 1; }
+          if [ "$EVENT_NAME" != "schedule" ]; then
+            test "$ACTOR" = "$OWNER" || { echo "Only the repository owner may publish."; exit 1; }
+          fi
 
       - name: Checkout main branch
         uses: actions/checkout@v7
@@ -70,33 +79,75 @@ jobs:
             "google-api-python-client>=2.160,<3" \
             "google-auth>=2.38,<3"
 
-      - name: Validate numeric run ID
+      - name: Resolve source run ID
+        id: resolve
         env:
-          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          INPUT_RUN_ID: ${{ inputs.source_run_id || '' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "source_run_id must be numeric"; exit 1; }
+          set -euo pipefail
+          RUN_ID="$INPUT_RUN_ID"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(python engine/sync_telegram_approvals.py --resolve-run-id)
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "No active cliporbit-review-package artifact found."
+            echo "has_package=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "source_run_id must be numeric: $RUN_ID"; exit 1; }
+          echo "source_run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "has_package=true" >> "$GITHUB_OUTPUT"
+          echo "Resolved source_run_id=$RUN_ID"
 
       - name: Download the exact review package
+        if: steps.resolve.outputs.has_package == 'true'
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.source_run_id }}
-          name: cliporbit-review-package-${{ inputs.source_run_id }}
+          run-id: ${{ steps.resolve.outputs.source_run_id }}
+          name: cliporbit-review-package-${{ steps.resolve.outputs.source_run_id }}
           path: review-package
 
       - name: Validate campaign
+        if: steps.resolve.outputs.has_package == 'true'
         env:
-          CAMPAIGN_ID: ${{ inputs.campaign_id }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'first-press' }}
         run: python engine/validate_campaign.py
 
-      - name: Preflight or explicit live upload
+      - name: Sync Telegram approvals and build publish plan
+        if: steps.resolve.outputs.has_package == 'true'
         env:
-          CAMPAIGN_ID: ${{ inputs.campaign_id }}
-          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
-          CANDIDATE_IDS: ${{ inputs.candidate_ids }}
-          PLATFORMS: ${{ inputs.platforms }}
-          PUBLISH_LIVE: ${{ inputs.publish_live }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'first-press' }}
+          PLATFORMS: ${{ inputs.platforms || 'youtube,instagram' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          python -m py_compile engine/sync_telegram_approvals.py engine/publish.py
+          python engine/sync_telegram_approvals.py \
+            --campaign "$CAMPAIGN_ID" \
+            --manifest review-package/manifest.json \
+            --approvals "approvals/${CAMPAIGN_ID}.json" \
+            --campaign-file "campaigns/${CAMPAIGN_ID}.yaml" \
+            --publishing "publishing/${CAMPAIGN_ID}.json" \
+            --platforms "$PLATFORMS" \
+            --plan-output /tmp/publish-plan.json
+
+      - name: Preflight or explicit live upload
+        if: steps.resolve.outputs.has_package == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'first-press' }}
+          SOURCE_RUN_ID: ${{ steps.resolve.outputs.source_run_id }}
+          CANDIDATE_IDS: ${{ inputs.candidate_ids || '' }}
+          PLATFORMS: ${{ inputs.platforms || 'youtube,instagram' }}
+          PUBLISH_LIVE: ${{ inputs.publish_live || false }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_ACTOR: ${{ github.actor }}
@@ -111,17 +162,80 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
-          ARGS=(--campaign "campaigns/${CAMPAIGN_ID}.yaml" \
-                --eligibility "campaigns/${CAMPAIGN_ID}-eligibility.json" \
-                --approvals "approvals/${CAMPAIGN_ID}.json" \
-                --package review-package \
-                --candidate-ids "$CANDIDATE_IDS" \
-                --source-run-id "$SOURCE_RUN_ID" \
-                --platforms "$PLATFORMS" \
-                --notify-telegram \
-                --report publish-report.json)
-          if [ "$PUBLISH_LIVE" = "true" ]; then ARGS+=(--publish-live); fi
-          python engine/publish.py "${ARGS[@]}"
+          if [ -n "$CANDIDATE_IDS" ]; then
+            ARGS=(--campaign "campaigns/${CAMPAIGN_ID}.yaml" \
+                  --eligibility "campaigns/${CAMPAIGN_ID}-eligibility.json" \
+                  --approvals "approvals/${CAMPAIGN_ID}.json" \
+                  --package review-package \
+                  --candidate-ids "$CANDIDATE_IDS" \
+                  --source-run-id "$SOURCE_RUN_ID" \
+                  --platforms "$PLATFORMS" \
+                  --notify-telegram \
+                  --report publish-report.json)
+            if [ "$PUBLISH_LIVE" = "true" ] || [ "$EVENT_NAME" = "schedule" ]; then ARGS+=(--publish-live); fi
+            python engine/publish.py "${ARGS[@]}"
+            exit 0
+          fi
+
+          python - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+
+          plan = json.loads(Path("/tmp/publish-plan.json").read_text(encoding="utf-8"))
+          if not plan:
+              summary = {
+                  "campaign_id": os.environ["CAMPAIGN_ID"],
+                  "source_run_id": os.environ["SOURCE_RUN_ID"],
+                  "status": "NO_NEW_APPROVED_CLIPS",
+                  "blocked": False,
+                  "uploads": [],
+                  "issues": [],
+              }
+              Path("publish-report.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+              print(json.dumps(summary, indent=2))
+              raise SystemExit(0)
+
+          live = os.environ.get("EVENT_NAME") == "schedule" or os.environ.get("PUBLISH_LIVE") == "true"
+          combined = {
+              "campaign_id": os.environ["CAMPAIGN_ID"],
+              "source_run_id": os.environ["SOURCE_RUN_ID"],
+              "mode": "LIVE" if live else "DRY_RUN",
+              "platform_reports": {},
+              "uploads": [],
+              "issues": [],
+              "blocked": False,
+          }
+          exit_code = 0
+          for plat, ids in plan.items():
+              report_file = Path(f"publish-report-{plat}.json")
+              cmd = [
+                  sys.executable,
+                  "engine/publish.py",
+                  "--campaign", f"campaigns/{os.environ['CAMPAIGN_ID']}.yaml",
+                  "--eligibility", f"campaigns/{os.environ['CAMPAIGN_ID']}-eligibility.json",
+                  "--approvals", f"approvals/{os.environ['CAMPAIGN_ID']}.json",
+                  "--package", "review-package",
+                  "--candidate-ids", ",".join(ids),
+                  "--source-run-id", os.environ["SOURCE_RUN_ID"],
+                  "--platforms", plat,
+                  "--notify-telegram",
+                  "--report", str(report_file),
+              ]
+              if live:
+                  cmd.append("--publish-live")
+              proc = subprocess.run(cmd)
+              if report_file.is_file():
+                  rep = json.loads(report_file.read_text(encoding="utf-8"))
+                  combined["platform_reports"][plat] = rep
+                  combined["uploads"].extend(rep.get("uploads") or [])
+                  combined["issues"].extend(rep.get("issues") or [])
+                  combined["blocked"] = combined["blocked"] or bool(rep.get("blocked"))
+              if proc.returncode != 0 and exit_code == 0:
+                  exit_code = proc.returncode
+          combined["status"] = "UPLOADS_SUBMITTED" if (exit_code == 0 and combined["uploads"]) else ("PARTIAL_OR_BLOCKED" if exit_code != 0 else "DRY_RUN_COMPLETE")
+          Path("publish-report.json").write_text(json.dumps(combined, indent=2), encoding="utf-8")
+          raise SystemExit(exit_code)
+          PY
 
       - name: Upload publish report
         if: always()

@@ -74,7 +74,8 @@ def encode_multipart_form(
         chunks.append(
             f'Content-Disposition: form-data; name="{key}"\r\n\r\n'.encode("utf-8")
         )
-        chunks.append(str(value).encode("utf-8"))
+        encoded_value = json.dumps(value) if isinstance(value, (dict, list)) else str(value)
+        chunks.append(encoded_value.encode("utf-8"))
         chunks.append(b"\r\n")
 
     if file_field and file_path is not None:
@@ -204,6 +205,22 @@ def load_package_clips(package_dir: Path) -> tuple[dict[str, Any], list[dict[str
     return {"campaign_id": "", "source_run_id": "", "clips": clips}, clips
 
 
+def build_approval_markup(run_id: str, candidate_id: str) -> dict[str, Any]:
+    """Build compact Telegram inline approval buttons within 64-byte callback_data limit."""
+    safe_run = str(run_id or "").strip()[:16]
+    safe_cid = str(candidate_id or "").strip()[:40]
+    approve_cb = f"ap|{safe_run}|{safe_cid}"[:64]
+    reject_cb = f"rj|{safe_run}|{safe_cid}"[:64]
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Approve", "callback_data": approve_cb},
+                {"text": "Reject", "callback_data": reject_cb},
+            ]
+        ]
+    }
+
+
 def send_clip(
     token: str,
     chat_id: str,
@@ -217,6 +234,7 @@ def send_clip(
     """Deliver one clip via sendVideo (<=48 MB), falling back to sendPhoto or sendMessage."""
     cid = str(clip.get("candidate_id", "unknown"))
     caption = build_clip_caption(clip, campaign_id, run_id)
+    reply_markup = build_approval_markup(run_id, cid)
     video_path = safe_resolve_child(package_dir, str(clip.get("video_path", "")))
     poster_path = safe_resolve_child(package_dir, str(clip.get("poster_path", "")))
 
@@ -235,6 +253,7 @@ def send_clip(
                         "chat_id": chat_id,
                         "caption": caption,
                         "supports_streaming": "true",
+                        "reply_markup": reply_markup,
                     },
                     file_field="video",
                     file_path=video_path,
@@ -266,7 +285,11 @@ def send_clip(
                 telegram_request(
                     token,
                     "sendPhoto",
-                    {"chat_id": chat_id, "caption": photo_caption},
+                    {
+                        "chat_id": chat_id,
+                        "caption": photo_caption,
+                        "reply_markup": reply_markup,
+                    },
                     file_field="photo",
                     file_path=poster_path,
                     content_type="image/jpeg",
@@ -287,7 +310,7 @@ def send_clip(
     telegram_request(
         token,
         "sendMessage",
-        {"chat_id": chat_id, "text": text_msg},
+        {"chat_id": chat_id, "text": text_msg, "reply_markup": reply_markup},
         timeout=30,
         secrets=secrets,
     )
