@@ -349,7 +349,7 @@ def plan_pending_uploads(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--campaign", required=False, default="first-press")
+    parser.add_argument("--campaign", required=False, default=os.getenv("CAMPAIGN_ID", "santa-cruz"))
     parser.add_argument("--manifest", required=False, type=Path)
     parser.add_argument("--approvals", required=False, type=Path)
     parser.add_argument("--campaign-file", required=False, type=Path)

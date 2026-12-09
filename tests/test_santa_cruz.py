@@ -111,6 +111,22 @@ class SantaCruzConfigFileTests(unittest.TestCase):
         self.assertIn("santacruzpaleo.com", text)
         self.assertIn("VC10", text)
 
+    def test_workflows_default_to_santa_cruz_with_ist_crons(self):
+        for wf_name in ("cliporbit-pipeline.yml", "cliporbit-publish.yml"):
+            wf_text = (ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+            self.assertIn("default: santa-cruz", wf_text)
+            self.assertIn("|| 'santa-cruz'", wf_text)
+            self.assertIn('cron: "0 14 * * *"', wf_text)
+            self.assertIn('cron: "0 15 * * *"', wf_text)
+            self.assertIn('cron: "30 16 * * *"', wf_text)
+
+        dl_text = (ROOT / ".github" / "workflows" / "first-press-download.yml").read_text(encoding="utf-8")
+        self.assertIn("default: santa-cruz", dl_text)
+        self.assertIn("|| 'santa-cruz'", dl_text)
+        self.assertIn('cron: "30 13 * * *"', dl_text)
+        self.assertIn('cron: "30 14 * * *"', dl_text)
+        self.assertIn('cron: "0 16 * * *"', dl_text)
+
 
 class SantaCruzEnforcementTests(unittest.TestCase):
     def test_15_second_floor_in_detector_and_renderer(self):

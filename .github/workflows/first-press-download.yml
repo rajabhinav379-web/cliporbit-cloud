@@ -2,25 +2,25 @@ name: ClipOrbit Campaign Processing and Review
 
 on:
   schedule:
-    - cron: "15 4 * * *"   # 09:45 AM IST (04:15 UTC)
-    - cron: "15 9 * * *"   # 02:45 PM IST (09:15 UTC)
-    - cron: "15 14 * * *"  # 07:45 PM IST (14:15 UTC)
+    - cron: "30 13 * * *"  # 07:00 PM IST (13:30 UTC)
+    - cron: "30 14 * * *"  # 08:00 PM IST (14:30 UTC)
+    - cron: "0 16 * * *"   # 09:30 PM IST (16:00 UTC)
   workflow_dispatch:
     inputs:
       campaign_id:
         description: Campaign configuration ID
         required: true
-        default: first-press
+        default: santa-cruz
         type: string
       episode_filename:
-        description: Exact root-level video filename inside the authorized Dropbox folder
-        required: true
-        default: Lauren Episode.mp4
+        description: Dropbox filename or approved YouTube source URL (leave default on YouTube campaigns)
+        required: false
+        default: source-episode.mp4
         type: string
       dropbox_secret_name:
-        description: Repository secret name containing this campaign's authorized Dropbox folder URL
-        required: true
-        default: FIRST_PRESS_DROPBOX_URL
+        description: Repository secret name containing Dropbox folder URL (for dropbox-sourced campaigns)
+        required: false
+        default: ""
         type: string
       max_candidates:
         description: Maximum candidates to render (1-12)
@@ -37,8 +37,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      CAMPAIGN_ID: ${{ inputs.campaign_id || 'first-press' }}
-      EPISODE_FILENAME: ${{ inputs.episode_filename || 'Lauren Episode.mp4' }}
+      CAMPAIGN_ID: ${{ inputs.campaign_id || 'santa-cruz' }}
+      EPISODE_FILENAME: ${{ inputs.episode_filename || 'source-episode.mp4' }}
       MAX_CANDIDATES: ${{ inputs.max_candidates || 12 }}
 
     steps:
@@ -66,8 +66,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install campaign validation dependency
+        id: campaign_meta
         env:
-          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name || 'FIRST_PRESS_DROPBOX_URL' }}
+          DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name || '' }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
           python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
@@ -78,17 +80,47 @@ jobs:
           import yaml
           from pathlib import Path
           config = yaml.safe_load(Path(f"campaigns/{os.environ['CAMPAIGN_ID']}.yaml").read_text())
-          expected = config.get("source", {}).get("secret_name")
-          supplied = os.environ.get("DROPBOX_SECRET_NAME", "")
-          if expected != supplied:
-              raise SystemExit(f"Secret name mismatch: config expects {expected!r}, supplied {supplied!r}")
-          print("Campaign Dropbox secret name matches configuration.")
+          source = config.get("source", {})
+          provider = str(source.get("provider", "dropbox"))
+          youtube_url = ""
+          episode_filename = os.environ.get("EPISODE_FILENAME", "source-episode.mp4").strip()
+          if provider == "dropbox":
+              expected = source.get("secret_name")
+              supplied = os.environ.get("DROPBOX_SECRET_NAME", "")
+              if expected != supplied:
+                  raise SystemExit(f"Secret name mismatch: config expects {expected!r}, supplied {supplied!r}")
+              print("Campaign Dropbox secret name matches configuration.")
+          elif provider == "youtube":
+              approved_urls = list(source.get("approved_urls") or [])
+              if episode_filename.startswith("https://"):
+                  if approved_urls and episode_filename not in approved_urls:
+                      raise SystemExit("Supplied YouTube URL is not in campaign source.approved_urls")
+                  youtube_url = episode_filename
+                  episode_filename = "source-episode.mp4"
+              elif approved_urls:
+                  idx = int(os.environ.get("RUN_NUMBER", "0") or 0) % len(approved_urls)
+                  youtube_url = approved_urls[idx]
+              else:
+                  raise SystemExit("YouTube campaign requires at least one source.approved_urls entry")
+              print(f"Selected approved YouTube source URL: {youtube_url}")
+          else:
+              raise SystemExit(f"Unsupported source provider: {provider!r}")
+
           output = config.get("output", {})
-          minimum = float(output.get("minimum_duration_seconds", 30))
-          maximum = float(output.get("maximum_duration_seconds", 60))
+          min_raw = output.get("min_duration_seconds")
+          if min_raw is None:
+              min_raw = output.get("minimum_duration_seconds", 30)
+          max_raw = output.get("max_duration_seconds")
+          if max_raw is None:
+              max_raw = output.get("maximum_duration_seconds", 60)
+          minimum = float(min_raw)
+          maximum = float(max_raw)
           if not (3 <= minimum <= maximum <= 180):
               raise SystemExit("Campaign duration settings must satisfy 3 <= minimum <= maximum <= 180")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"SOURCE_PROVIDER={provider}\n")
+              env.write(f"YOUTUBE_SOURCE_URL={youtube_url}\n")
+              env.write(f"EPISODE_FILENAME={episode_filename}\n")
               env.write(f"MIN_CLIP_DURATION={minimum:g}\n")
               env.write(f"MAX_CLIP_DURATION={maximum:g}\n")
           PY
@@ -97,7 +129,29 @@ jobs:
       # STEP 1: DOWNLOAD CONFIGURED EPISODE
       # =========================================
 
-      - name: Download authorized First Press footage
+      - name: Download authorized YouTube campaign footage
+        if: env.SOURCE_PROVIDER == 'youtube'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/cliporbit
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -y
+            sudo apt-get install -y ffmpeg
+          fi
+          python -m pip install --disable-pip-version-check "yt-dlp>=2025.1.15"
+          OUTPUT="/tmp/cliporbit/${EPISODE_FILENAME}"
+          yt-dlp \
+            --no-playlist \
+            -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b" \
+            --merge-output-format mp4 \
+            -o "$OUTPUT" \
+            "$YOUTUBE_SOURCE_URL"
+          test -s "$OUTPUT"
+          echo "Downloaded approved YouTube source to $OUTPUT"
+
+      - name: Download authorized Dropbox campaign footage
+        if: env.SOURCE_PROVIDER == 'dropbox'
         env:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
           DROPBOX_APP_SECRET: ${{ secrets.DROPBOX_APP_SECRET }}
