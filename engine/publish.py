@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dry-run or publish explicitly approved and eligible ClipOrbit videos."""
 from __future__ import annotations
-import argparse, base64, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, http.client, json, os, re, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -161,24 +161,64 @@ def _http_json(
     timeout: int = 60,
     secrets: list[str] | None = None,
 ) -> dict[str, Any]:
+    """Perform an HTTP request preserving exact header casing and logging full errors."""
     req_headers = {"User-Agent": "ClipOrbit-Studio"}
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(url, data=data, method=method, headers=req_headers)
     secret_list = secrets if secrets is not None else _publish_secrets()
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.netloc
+    safe_url = redact_secrets(f"{parsed.scheme}://{parsed.netloc}{parsed.path}", secret_list)
+
+    status_code = 0
+    raw = ""
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-        return json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        safe_body = redact_secrets(body, secret_list)[:300]
-        raise RuntimeError(f"HTTP {exc.code} from {urllib.parse.urlparse(url).netloc}: {safe_body}") from None
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        safe_err = redact_secrets(exc, secret_list)[:200]
+        try:
+            import requests
+
+            resp = requests.request(
+                method=method,
+                url=url,
+                headers=req_headers,
+                data=data,
+                timeout=timeout,
+            )
+            status_code = resp.status_code
+            raw = resp.text
+        except ImportError:
+            path_with_query = parsed.path or "/"
+            if parsed.query:
+                path_with_query = f"{path_with_query}?{parsed.query}"
+            conn = http.client.HTTPSConnection(
+                host,
+                timeout=timeout,
+                context=ssl.create_default_context(),
+            )
+            try:
+                conn.request(method, path_with_query, body=data, headers=req_headers)
+                resp = conn.getresponse()
+                status_code = resp.status
+                raw = resp.read().decode("utf-8", errors="replace")
+            finally:
+                conn.close()
+    except Exception as exc:
+        safe_err = redact_secrets(exc, secret_list)
+        print(f"ERROR: {method} {safe_url} failed ({type(exc).__name__}): {safe_err}", file=sys.stderr)
         raise RuntimeError(
-            f"HTTP error ({type(exc).__name__}) calling {urllib.parse.urlparse(url).netloc}: {safe_err}"
+            f"HTTP error ({type(exc).__name__}) calling {host}: {safe_err}"
         ) from None
+
+    if status_code >= 400:
+        safe_body = redact_secrets(raw, secret_list)
+        print(f"ERROR: {method} {safe_url} HTTP {status_code}: {safe_body}", file=sys.stderr)
+        raise RuntimeError(f"HTTP {status_code} from {host}: {safe_body}")
+
+    try:
+        return json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError as exc:
+        safe_body = redact_secrets(raw, secret_list)
+        print(f"ERROR: {method} {safe_url} invalid JSON (HTTP {status_code}): {safe_body}", file=sys.stderr)
+        raise RuntimeError(f"Invalid JSON (HTTP {status_code}) from {host}: {exc}") from None
 
 
 def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
@@ -263,9 +303,9 @@ def upload_instagram(
         if not container_id:
             raise RuntimeError("Instagram media container creation returned no container ID")
     else:
-        if not path.is_file() or path.stat().st_size <= 0:
+        if not path.is_file() or os.path.getsize(path) <= 0:
             raise ValueError(f"Instagram upload video missing or empty: {path}")
-        file_size = path.stat().st_size
+        file_size = os.path.getsize(path)
         create_payload = urllib.parse.urlencode(
             {
                 "media_type": "REELS",
@@ -285,10 +325,10 @@ def upload_instagram(
         )
         container_id = str(container_resp.get("id", "")).strip()
         if not container_id:
-            raise RuntimeError("Instagram resumable container creation returned no container ID")
-        rupload_uri = str(container_resp.get("uri") or "").strip()
-        if not rupload_uri.startswith("https://"):
-            rupload_uri = f"https://rupload.facebook.com/ig-api-upload/{version}/{container_id}"
+            raise RuntimeError(
+                f"Instagram resumable container creation returned no container ID: {json.dumps(container_resp)}"
+            )
+        rupload_uri = f"https://rupload.facebook.com/ig-api-upload/{version}/{container_id}"
         video_bytes = path.read_bytes()
         upload_resp = _http_json(
             rupload_uri,
@@ -304,7 +344,7 @@ def upload_instagram(
             secrets=secrets,
         )
         if upload_resp.get("success") is False:
-            raise RuntimeError("Instagram resumable binary upload was rejected")
+            raise RuntimeError(f"Instagram resumable binary upload rejected: {json.dumps(upload_resp)}")
 
     # Step 2: Poll container processing status until FINISHED
     status_url = f"{graph_base}/{container_id}?fields=status_code"
@@ -321,7 +361,10 @@ def upload_instagram(
         if status_code == "FINISHED":
             break
         if status_code in {"ERROR", "EXPIRED"}:
-            raise RuntimeError(f"Instagram media container {container_id} failed with status_code={status_code}")
+            raise RuntimeError(
+                f"Instagram media container {container_id} failed with status_code={status_code}: "
+                f"{json.dumps(status_resp)}"
+            )
         if time.monotonic() - started >= max_wait_seconds:
             raise RuntimeError(
                 f"Instagram media container {container_id} timed out after {max_wait_seconds:.0f}s "
@@ -378,7 +421,13 @@ def deliver_review_to_telegram(
         return {"status": "error", "error": safe_err, "sent": 0, "failed": 0, "total": 0}
 
 
-def notify_publish_report_telegram(report: dict[str, Any]) -> str:
+def notify_publish_report_telegram(
+    report: dict[str, Any],
+    *,
+    max_attempts: int = 2,
+    backoff_seconds: float = 2.0,
+    sleep_fn: Any = time.sleep,
+) -> str:
     """Send a concise redacted publish/preflight status note to Telegram if configured."""
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -403,13 +452,23 @@ def notify_publish_report_telegram(report: dict[str, Any]) -> str:
             summary_items.append(f"{u.get('candidate_id')}:{u.get('platform')}={item_id}")
         lines.append("Published: " + ", ".join(summary_items))
     text = truncate_text(redact_secrets("\n".join(lines), secrets), MAX_MESSAGE_CHARS)
-    try:
-        telegram_request(token, "sendMessage", {"chat_id": chat_id, "text": text}, timeout=30, secrets=secrets)
-        return "sent"
-    except Exception as exc:
-        safe_err = redact_secrets(exc, secrets)
-        print(f"WARNING: Telegram status notification failed: {safe_err}", file=sys.stderr)
-        return f"error: {safe_err}"
+
+    last_err = ""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(1, attempts + 1):
+        try:
+            telegram_request(token, "sendMessage", {"chat_id": chat_id, "text": text}, timeout=30, secrets=secrets)
+            return "sent"
+        except Exception as exc:
+            last_err = redact_secrets(exc, secrets)
+            if attempt < attempts:
+                print(
+                    f"WARNING: Telegram status notification attempt {attempt}/{attempts} failed ({last_err}); retrying...",
+                    file=sys.stderr,
+                )
+                sleep_fn(backoff_seconds * attempt)
+    print(f"WARNING: Telegram status notification failed: {last_err}", file=sys.stderr)
+    return f"error: {last_err}"
 
 
 def main():
@@ -510,7 +569,7 @@ def main():
             ledger["updated_at"]=now;sha=save_ledger(ledger,token,url,sha)
             report["uploads"].append({"candidate_id":clip["candidate_id"],"platform":plat,**result})
           except Exception as e:
-            safe_err=redact_secrets(e,_publish_secrets())[:300]
+            safe_err=redact_secrets(e,_publish_secrets())[:1000]
             now=datetime.now(timezone.utc).isoformat();entries[key].update({"status":"unknown_manual_review","updated_at":now,"error_type":type(e).__name__,"error":safe_err})
             ledger["updated_at"]=now
             try:sha=save_ledger(ledger,token,url,sha)

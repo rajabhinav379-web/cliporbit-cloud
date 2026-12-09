@@ -241,7 +241,7 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
           f"afade=t=out:st={fade_out_start:.3f}:d=0.06,aresample=async=1[a]")
     cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(start),"-i",str(video),"-t",str(dur),
          "-filter_complex",filt,"-map","[v]","-map","[a]","-c:v","libx264","-preset","veryfast","-crf","24","-pix_fmt","yuv420p",
-         "-r",str(fps),"-c:a","aac","-b:a","128k","-ar","48000","-ac","2","-movflags","+faststart",str(mp4)])
+         "-profile:v","high","-level","4.1","-r",str(fps),"-c:a","aac","-b:a","128k","-ar","48000","-ac","2","-movflags","+faststart",str(mp4)])
     if not mp4.is_file() or mp4.stat().st_size<50000: raise RuntimeError("FFmpeg output missing or unexpectedly small")
     meta=probe(mp4); v=next((x for x in meta.get("streams",[]) if x.get("codec_type")=="video"),{})
     a=next((x for x in meta.get("streams",[]) if x.get("codec_type")=="audio"),None)

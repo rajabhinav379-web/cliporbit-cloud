@@ -106,7 +106,9 @@ class InstagramReelsPublisherTests(unittest.TestCase):
                 self.assertEqual(headers["Authorization"], "OAuth IG_SECRET_TOKEN_ABC")
                 self.assertEqual(headers["offset"], "0")
                 self.assertEqual(headers["file_size"], "11")
+                self.assertEqual(headers["Content-Type"], "application/octet-stream")
                 self.assertEqual(data, b"mp4-payload")
+                self.assertIsInstance(data, bytes)
                 return {"success": True}
             if url.endswith("/cont_resumable_1?fields=status_code"):
                 return {"status_code": "FINISHED"}
@@ -419,7 +421,115 @@ class HookOverlayRenderTests(unittest.TestCase):
             filter_graph = " ".join(recorded_cmds[0])
             self.assertIn("drawtext=", filter_graph)
             self.assertIn("between(t,0,3)", filter_graph)
+            self.assertIn("-c:v libx264", filter_graph)
+            self.assertIn("-pix_fmt yuv420p", filter_graph)
+            self.assertIn("-c:a aac", filter_graph)
+            self.assertIn("-movflags +faststart", filter_graph)
             self.assertTrue(result["hook_overlay"])
+
+
+class HttpAndTelegramResilienceTests(unittest.TestCase):
+    def test_http_json_preserves_exact_rupload_headers_and_logs_full_error(self):
+        captured = {}
+
+        class FakeResponse:
+            def __init__(self, status: int, body: bytes):
+                self.status = status
+                self._body = body
+
+            def read(self):
+                return self._body
+
+        class FakeConn:
+            def __init__(self, host, timeout=60, context=None):
+                captured["host"] = host
+
+            def request(self, method, path, body=None, headers=None):
+                captured["method"] = method
+                captured["path"] = path
+                captured["body"] = body
+                captured["headers"] = dict(headers or {})
+
+            def getresponse(self):
+                return FakeResponse(
+                    400,
+                    json.dumps(
+                        {
+                            "debug_info": {
+                                "retriable": False,
+                                "type": "ProcessingFailedError",
+                                "message": "Request processing failed with token IG_SEC_VAL",
+                            }
+                        }
+                    ).encode("utf-8"),
+                )
+
+            def close(self):
+                captured["closed"] = True
+
+        stderr = io.StringIO()
+        with patch.dict(sys.modules, {"requests": None}), patch.object(
+            publisher.http.client, "HTTPSConnection", FakeConn
+        ), patch("sys.stderr", stderr):
+            with self.assertRaises(RuntimeError) as ctx:
+                publisher._http_json(
+                    "https://rupload.facebook.com/ig-api-upload/v27.0/cont_999",
+                    method="POST",
+                    headers={
+                        "Authorization": "OAuth IG_SEC_VAL",
+                        "offset": "0",
+                        "file_size": "1234",
+                        "Content-Type": "application/octet-stream",
+                    },
+                    data=b"raw-mp4-bytes",
+                    secrets=["IG_SEC_VAL"],
+                )
+
+        self.assertEqual(captured["host"], "rupload.facebook.com")
+        self.assertEqual(captured["path"], "/ig-api-upload/v27.0/cont_999")
+        self.assertEqual(captured["body"], b"raw-mp4-bytes")
+        self.assertIn("offset", captured["headers"])
+        self.assertIn("file_size", captured["headers"])
+        self.assertEqual(captured["headers"]["Content-Type"], "application/octet-stream")
+        self.assertIn("HTTP 400", str(ctx.exception))
+        self.assertIn("ProcessingFailedError", str(ctx.exception))
+        self.assertNotIn("IG_SEC_VAL", str(ctx.exception))
+        self.assertNotIn("IG_SEC_VAL", stderr.getvalue())
+
+    def test_notify_publish_report_telegram_retries_on_connection_reset(self):
+        report = {
+            "mode": "LIVE",
+            "campaign_id": "first-press",
+            "source_run_id": "42",
+            "status": "UPLOADS_SUBMITTED",
+            "blocked": False,
+            "candidate_ids": ["CO-FIRST-PRESS-003"],
+            "platforms": ["instagram"],
+            "issues": [],
+            "uploads": [{"candidate_id": "CO-FIRST-PRESS-003", "platform": "instagram", "media_id": "ig_123"}],
+        }
+        attempts = []
+        sleeps = []
+
+        def flaky_tg(token, method, fields, **kwargs):
+            attempts.append(method)
+            if len(attempts) == 1:
+                raise ConnectionResetError("Connection reset by peer")
+            return {"ok": True}
+
+        env = {"TELEGRAM_BOT_TOKEN": "123:TG_SECRET", "TELEGRAM_CHAT_ID": "-1009"}
+        stderr = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            publisher, "telegram_request", side_effect=flaky_tg
+        ), patch("sys.stderr", stderr):
+            status = publisher.notify_publish_report_telegram(
+                report, max_attempts=2, backoff_seconds=1.5, sleep_fn=lambda s: sleeps.append(s)
+            )
+
+        self.assertEqual(status, "sent")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(sleeps, [1.5])
+        self.assertIn("retrying", stderr.getvalue())
 
 
 if __name__ == "__main__":
