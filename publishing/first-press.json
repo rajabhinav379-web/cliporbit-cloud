@@ -74,13 +74,16 @@
       "error": "HTTP 400 from rupload.facebook.com: {\"debug_info\":{\"retriable\":false,\"type\":\"ProcessingFailedError\",\"message\":\"Request processing failed\"}}"
     },
     "CO-FIRST-PRESS-005:instagram": {
-      "status": "upload_started",
+      "status": "unknown_manual_review",
       "candidate_id": "CO-FIRST-PRESS-005",
       "platform": "instagram",
       "started_at": "2026-12-09T14:32:09.793185+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "48315898189"
+      "source_run_id": "48315898189",
+      "updated_at": "2026-12-09T14:32:44.000868+00:00",
+      "error_type": "RuntimeError",
+      "error": "HTTP 400 from rupload.facebook.com: {\"debug_info\":{\"retriable\":false,\"type\":\"ProcessingFailedError\",\"message\":\"Request processing failed\"}}"
     }
   },
-  "updated_at": "2026-12-09T14:32:09.793185+00:00"
+  "updated_at": "2026-12-09T14:32:44.000868+00:00"
 }
