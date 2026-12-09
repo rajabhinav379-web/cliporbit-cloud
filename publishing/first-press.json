@@ -63,13 +63,16 @@
       "completed_at": "2026-12-07T20:09:54.308082+00:00"
     },
     "CO-FIRST-PRESS-003:instagram": {
-      "status": "upload_started",
+      "status": "unknown_manual_review",
       "candidate_id": "CO-FIRST-PRESS-003",
       "platform": "instagram",
       "started_at": "2026-12-09T14:23:34.336753+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "48315898189"
+      "source_run_id": "48315898189",
+      "updated_at": "2026-12-09T14:24:09.542550+00:00",
+      "error_type": "RuntimeError",
+      "error": "HTTP 400 from rupload.facebook.com: {\"debug_info\":{\"retriable\":false,\"type\":\"ProcessingFailedError\",\"message\":\"Request processing failed\"}}"
     }
   },
-  "updated_at": "2026-12-09T14:23:34.336753+00:00"
+  "updated_at": "2026-12-09T14:24:09.542550+00:00"
 }
