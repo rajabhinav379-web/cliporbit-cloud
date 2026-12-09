@@ -96,13 +96,16 @@
       "error": "HTTP 400 from rupload.facebook.com: {\"debug_info\":{\"retriable\":false,\"type\":\"ProcessingFailedError\",\"message\":\"Request processing failed\"}}"
     },
     "CO-FIRST-PRESS-008:instagram": {
-      "status": "upload_started",
+      "status": "unknown_manual_review",
       "candidate_id": "CO-FIRST-PRESS-008",
       "platform": "instagram",
       "started_at": "2026-12-09T14:51:56.988689+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "48315898189"
+      "source_run_id": "48315898189",
+      "updated_at": "2026-12-09T14:57:44.297698+00:00",
+      "error_type": "RuntimeError",
+      "error": "Failed to upload temporary public video to all hosts: tmpfiles.org: HEAD https://tmpfiles.org/dl/wEAbIggcdw5S/co-first-press-008-ig-reels.mp4 returned unsupported Content-Type 'text/html'; 0x0.st: HTTP error (ConnectionError) calling 0x0.st: ('Connection aborted.', TimeoutError('The write operation timed out')); file.io: HTTP 301: <html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301 Moved Permanently</h1></center>\r\n<hr><center>cloudflare</center>\r\n</body>\r\n</html>\r\n"
     }
   },
-  "updated_at": "2026-12-09T14:51:56.988689+00:00"
+  "updated_at": "2026-12-09T14:57:44.297698+00:00"
 }
