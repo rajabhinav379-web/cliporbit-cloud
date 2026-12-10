@@ -12,7 +12,15 @@
       "updated_at": "2026-12-10T16:45:29.464701+00:00",
       "error_type": "RefreshError",
       "error": "('invalid_client: The provided client secret is invalid.', {'error': 'invalid_client', 'error_description': 'The provided client secret is invalid.'})"
+    },
+    "CO-SANTA-CRUZ-001:instagram": {
+      "status": "upload_started",
+      "candidate_id": "CO-SANTA-CRUZ-001",
+      "platform": "instagram",
+      "started_at": "2026-12-10T16:45:35.193294+00:00",
+      "actor": "rajabhinav379-web",
+      "source_run_id": "48586729176"
     }
   },
-  "updated_at": "2026-12-10T16:45:29.464701+00:00"
+  "updated_at": "2026-12-10T16:45:35.193294+00:00"
 }
