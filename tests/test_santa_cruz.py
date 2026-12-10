@@ -15,6 +15,7 @@ import engine.detect_moments as detector
 import engine.dropbox_fallback as dropbox_fallback
 import engine.publish as publisher
 import engine.render_candidates as renderer
+import engine.weekly_analytics as analytics
 
 SANTA_CRUZ_BLOCKED = [
     "Epstein",
@@ -338,6 +339,62 @@ class DropboxFallbackTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as ctx:
                     dropbox_fallback.run_fallback(root / "bad.mp4")
             self.assertNotIn("secretkey", str(ctx.exception))
+
+
+class MomentDetectionFallbackAndModelTests(unittest.TestCase):
+    def test_default_gemini_model_is_3_5_flash_lite(self):
+        self.assertEqual(detector.DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite")
+        self.assertEqual(analytics.DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite")
+
+    def test_health_and_general_transcripts_succeed_on_fallback(self):
+        health_segs = _make_segments(
+            0.0,
+            2,
+            8.5,
+            "Most people ignore electrolytes and magnesium during morning hydration "
+            "even though proper minerals support energy and recovery.",
+        )
+        cands, source, _ = detector.detect_candidates_with_fallback(
+            health_segs,
+            15.0,
+            60.0,
+            5,
+            "santa-cruz",
+            api_key="",
+            blocked_keywords=SANTA_CRUZ_BLOCKED,
+            hook_templates=SANTA_CRUZ_HOOKS,
+        )
+        self.assertEqual(source, "heuristic")
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0]["primary_topic"], "Health, nutrition, and wellness")
+
+        # Purely conversational transcript without domain keywords still yields fallback candidate
+        general_segs = _make_segments(
+            0.0,
+            2,
+            9.0,
+            "Every single morning when you wake up early and step outside into the sun "
+            "you notice how quickly your energy changes across the day.",
+        )
+        gen_cands = detector.detect_candidates(
+            general_segs,
+            15.0,
+            60.0,
+            5,
+            "santa-cruz",
+            blocked_keywords=SANTA_CRUZ_BLOCKED,
+            hook_templates=SANTA_CRUZ_HOOKS,
+        )
+        self.assertEqual(len(gen_cands), 1)
+        self.assertGreaterEqual(gen_cands[0]["duration_seconds"], 15.0)
+        self.assertTrue(gen_cands[0]["hook_idea"].startswith("Santa Cruz"))
+
+    def test_window_from_bounds_expands_short_snap_to_meet_min_duration(self):
+        segs = _make_segments(0.0, 4, 7.0, "Clean hydration and daily mineral routine details.")
+        # Requesting 0.5..14.5 overlaps segments 0..2 (0..21s), or 0.5..13.5 overlaps 0..1 (14s < 15s) -> expands to include seg 2 (21s)
+        win = detector._window_from_bounds(segs, 0.5, 13.5, 15.0, 60.0)
+        self.assertEqual(len(win), 3)
+        self.assertGreaterEqual(win[-1]["end"] - win[0]["start"], 15.0)
 
 
 if __name__ == "__main__":

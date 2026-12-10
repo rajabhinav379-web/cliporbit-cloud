@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
@@ -81,6 +81,23 @@ TOPIC_TERMS: dict[str, dict[str, float]] = {
         "hiring": 2.5, "management": 1.8,
         "manager": 1.5, "managers": 1.5,
     },
+    "Health, nutrition, and wellness": {
+        "electrolytes": 4.5, "electrolyte": 4.0,
+        "hydration": 4.0, "hydrate": 3.5,
+        "magnesium": 4.0, "creatine": 4.0,
+        "supplement": 3.8, "supplements": 3.8,
+        "nutrition": 3.8, "protein": 3.2,
+        "ingredients": 3.5, "ingredient": 3.2,
+        "inflammation": 3.8, "metabolism": 3.8,
+        "seed oils": 4.5, "gut health": 4.2,
+        "gut": 2.5, "sleep": 2.8,
+        "recovery": 3.0, "sunlight": 3.0,
+        "minerals": 3.5, "vitamins": 3.5,
+        "wellness": 3.2, "health": 2.5,
+        "diet": 2.5, "fasting": 3.5,
+        "blood sugar": 4.0, "insulin": 3.8,
+        "paleo": 3.5, "santa cruz": 4.0,
+    },
 }
 
 # High-specificity evidence is required: broad words like "people" or "model"
@@ -95,6 +112,10 @@ STRONG_EVIDENCE = {
     "storytelling", "customer experience", "satisfaction", "operations",
     "operational", "scheduling", "roadmap", "employee", "employees",
     "founder", "founders", "leadership", "culture", "hiring", "app store",
+    "electrolytes", "electrolyte", "hydration", "magnesium", "creatine",
+    "supplement", "supplements", "nutrition", "ingredients", "inflammation",
+    "metabolism", "seed oils", "gut health", "minerals", "vitamins",
+    "blood sugar", "insulin", "fasting", "paleo", "santa cruz",
 }
 
 LESSON_CUES = [
@@ -120,6 +141,7 @@ HOOK_TEMPLATES = {
     "Product and operations": "A lesson about improving products, teams, or operations",
     "Business model and economics": "A lesson about business models and commercial trade-offs",
     "Leadership and culture": "A lesson about leadership and company culture",
+    "Health, nutrition, and wellness": "An insight about nutrition, hydration, and daily health",
 }
 BAD_STARTS = {"and", "but", "because", "which", "that", "so", "or", "although"}
 
@@ -407,6 +429,78 @@ def _min_word_threshold(min_duration: float) -> int:
     return 45 if min_duration >= 30.0 else max(18, int(round(min_duration * 1.4)))
 
 
+def score_general_window(
+    window: list[dict[str, Any]],
+    min_duration: float,
+    max_duration: float,
+) -> dict[str, Any]:
+    """Score a non-blocked window when strict domain keywords yield no candidates."""
+    start, end = window[0]["start"], window[-1]["end"]
+    duration = end - start
+    text = " ".join(str(item.get("text", "")) for item in window).strip()
+    lower = text.lower()
+    tokens = words(text)
+    token_count = len(tokens)
+
+    lesson_hits = [cue for cue in LESSON_CUES if cue in lower]
+    example_hits = [cue for cue in EXAMPLE_CUES if cue in lower]
+    number_count = len(NUMBER_RE.findall(text))
+
+    lesson_score = min(22.0, len(lesson_hits) * 4.0)
+    example_score = min(12.0, len(example_hits) * 2.5 + min(number_count, 3) * 1.5)
+
+    confidences = [
+        item["probability"] for segment in window for item in segment.get("words") or []
+        if "probability" in item
+    ]
+    avg_confidence = statistics.mean(confidences) if confidences else None
+    confidence_score = 7.5 if avg_confidence is None else max(0.0, min(10.0, avg_confidence * 10.0))
+
+    first_text = str(window[0].get("text", "")).strip()
+    last_text = str(window[-1].get("text", "")).strip()
+    first_token = (words(first_text) or [""])[0]
+    starts_sentence_like = bool(first_text and first_text[0].isupper())
+    ends_sentence = bool(re.search(r"[.!?][\"')\]]*\s*$", last_text))
+    structure_score = (4.0 if starts_sentence_like else 2.0) + (6.0 if ends_sentence else 2.0)
+    if first_token in BAD_STARTS:
+        structure_score -= 3.0
+    structure_score = max(0.0, min(10.0, structure_score))
+
+    length_score = 8.0 if 35 <= token_count <= 135 else 5.0
+    target = max(min_duration, min(max_duration, 45.0))
+    span = max(1.0, max(target - min_duration, max_duration - target))
+    duration_score = max(0.0, 10.0 - abs(duration - target) * (10.0 / span))
+
+    total = round(min(100.0, max(0.0, lesson_score + example_score + confidence_score + structure_score + length_score + duration_score)), 2)
+    return {
+        "start_seconds": round(start, 3),
+        "end_seconds": round(end, 3),
+        "duration_seconds": round(duration, 3),
+        "start_timecode": timecode(start),
+        "end_timecode": timecode(end),
+        "score": total,
+        "score_components": {
+            "business_topic_relevance": 0.0,
+            "lesson_language": round(lesson_score, 2),
+            "examples_and_specifics": round(example_score, 2),
+            "word_confidence": round(confidence_score, 2),
+            "sentence_structure": round(structure_score, 2),
+            "word_count_fit": round(length_score, 2),
+            "duration_fit": round(duration_score, 2),
+            "personal_context_penalty": 0.0,
+        },
+        "strong_business_evidence": [],
+        "average_word_probability": round(avg_confidence, 4) if avg_confidence is not None else None,
+        "word_count": token_count,
+        "topic_tags": ["General insight"],
+        "primary_topic": "General insight",
+        "hook_idea": "A key insight from the conversation",
+        "editorial_reasons": ["fallback general window selected after strict domain filter"],
+        "transcript_excerpt": text,
+        "requires_human_review": True,
+    }
+
+
 def detect_candidates(
     segments: list[dict[str, Any]],
     min_duration: float,
@@ -417,9 +511,11 @@ def detect_candidates(
     blocked_keywords: list[str] | None = None,
     hook_templates: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    min_segments = 3 if min_duration >= 25.0 else 2
+    min_segments = 2 if min_duration >= 25.0 else 1
     min_words = _min_word_threshold(min_duration)
     scored: list[dict[str, Any]] = []
+    general_candidates: list[dict[str, Any]] = []
+
     for i in range(len(segments)):
         window: list[dict[str, Any]] = []
         for j in range(i, len(segments)):
@@ -433,20 +529,30 @@ def detect_candidates(
             if contains_blocked_keyword(window_text, blocked_keywords):
                 continue
             candidate = score_window(window, min_duration, max_duration)
-            if candidate is None or candidate["word_count"] < min_words:
-                continue
-            templated = build_contextual_hook(
-                str(candidate.get("transcript_excerpt", window_text)),
-                str(candidate.get("primary_topic", "")),
-                hook_templates,
-            )
-            if templated:
-                candidate["hook_idea"] = templated
-            scored.append(candidate)
+            if candidate is not None and candidate["word_count"] >= min_words:
+                templated = build_contextual_hook(
+                    str(candidate.get("transcript_excerpt", window_text)),
+                    str(candidate.get("primary_topic", "")),
+                    hook_templates,
+                )
+                if templated:
+                    candidate["hook_idea"] = templated
+                scored.append(candidate)
+            elif len(words(window_text)) >= min_words and not scored:
+                general = score_general_window(window, min_duration, max_duration)
+                templated = build_contextual_hook(
+                    str(general.get("transcript_excerpt", window_text)),
+                    str(general.get("primary_topic", "")),
+                    hook_templates,
+                )
+                if templated:
+                    general["hook_idea"] = templated
+                general_candidates.append(general)
 
-    scored.sort(key=lambda item: (-item["score"], abs(item["duration_seconds"] - 45.0), item["start_seconds"]))
+    pool = scored if scored else general_candidates
+    pool.sort(key=lambda item: (-item["score"], abs(item["duration_seconds"] - 45.0), item["start_seconds"]))
     selected: list[dict[str, Any]] = []
-    for candidate in scored:
+    for candidate in pool:
         # Stronger deduplication than v1: don't return several versions of one idea.
         if any(overlap_ratio(candidate, previous) >= 0.40 for previous in selected):
             continue
@@ -475,6 +581,8 @@ def build_gemini_prompt(
     max_duration: float,
     max_candidates: int,
     campaign_id: str,
+    *,
+    hook_templates: list[str] | None = None,
 ) -> str:
     """Build a structured transcript-ranking prompt for Gemini."""
     lines: list[str] = []
@@ -487,13 +595,25 @@ def build_gemini_prompt(
         lines.append(line)
         total_chars += len(line) + 1
 
+    if hook_templates or campaign_id == "santa-cruz":
+        focus_instructions = (
+            "that deliver punchy, engaging, educational insights, explanations, tips, "
+            "or clear takeaways fit for short-form vertical clips.\n"
+            "Avoid clickbait, profanity, and overlapping clips.\n"
+        )
+    else:
+        focus_instructions = (
+            "that teach one clear, practical business lesson "
+            "(AI/automation, unit economics, brand/marketing, customer experience, operations, or leadership).\n"
+            "Avoid clickbait, profanity, purely personal/medical discussions without business lessons, and overlapping clips.\n"
+        )
+
     schema_instructions = (
-        f"You are selecting candidate short-form podcast clips for campaign '{campaign_id}'.\n"
+        f"You are selecting candidate short-form clips for campaign '{campaign_id}'.\n"
         f"Select up to {max_candidates} non-overlapping segments between {min_duration:.1f} and "
-        f"{max_duration:.1f} seconds long that teach one clear, practical business lesson "
-        "(AI/automation, unit economics, brand/marketing, customer experience, operations, or leadership).\n"
-        "Avoid clickbait, profanity, purely personal/medical discussions without business lessons, and overlapping clips.\n"
-        "Return ONLY valid JSON matching this schema:\n"
+        f"{max_duration:.1f} seconds long "
+        + focus_instructions
+        + "Return ONLY valid JSON matching this schema:\n"
         '{"candidates": [{"start_seconds": number, "end_seconds": number, "score": number (0-100), '
         '"primary_topic": string, "hook_idea": string, '
         '"strong_business_evidence": [string], "editorial_reasons": [string]}]}\n\n'
@@ -580,22 +700,36 @@ def _window_from_bounds(
     max_duration: float,
 ) -> list[dict[str, Any]]:
     """Snap requested bounds to real transcript segments within duration limits."""
-    matched = [s for s in segments if s["end"] > start and s["start"] < end]
-    while matched and (matched[-1]["end"] - matched[0]["start"]) > max_duration:
-        if len(matched) == 1:
-            break
-        front_excess = start - matched[0]["start"]
-        back_excess = matched[-1]["end"] - end
-        if front_excess >= back_excess:
-            matched.pop(0)
-        else:
-            matched.pop()
-    if not matched:
+    matched_indices = [idx for idx, s in enumerate(segments) if s["end"] > start and s["start"] < end]
+    if not matched_indices:
         return []
-    dur = matched[-1]["end"] - matched[0]["start"]
+    first_idx, last_idx = matched_indices[0], matched_indices[-1]
+    while last_idx > first_idx and (segments[last_idx]["end"] - segments[first_idx]["start"]) > max_duration:
+        front_excess = start - segments[first_idx]["start"]
+        back_excess = segments[last_idx]["end"] - end
+        if front_excess >= back_excess:
+            first_idx += 1
+        else:
+            last_idx -= 1
+    while (segments[last_idx]["end"] - segments[first_idx]["start"]) < min_duration:
+        can_extend_right = (
+            last_idx + 1 < len(segments)
+            and (segments[last_idx + 1]["end"] - segments[first_idx]["start"]) <= max_duration
+        )
+        can_extend_left = (
+            first_idx - 1 >= 0
+            and (segments[last_idx]["end"] - segments[first_idx - 1]["start"]) <= max_duration
+        )
+        if can_extend_right:
+            last_idx += 1
+        elif can_extend_left:
+            first_idx -= 1
+        else:
+            break
+    dur = segments[last_idx]["end"] - segments[first_idx]["start"]
     if not (min_duration <= dur <= max_duration):
         return []
-    return matched
+    return segments[first_idx : last_idx + 1]
 
 
 def validate_gemini_candidates(
@@ -771,7 +905,12 @@ def detect_candidates_with_fallback(
     if resolved_key:
         try:
             prompt = build_gemini_prompt(
-                segments, min_duration, max_duration, max_candidates, campaign_id
+                segments,
+                min_duration,
+                max_duration,
+                max_candidates,
+                campaign_id,
+                hook_templates=hook_templates,
             )
             if blocked_keywords:
                 prompt = (
