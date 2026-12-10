@@ -1,7 +1,32 @@
 {
   "schema_version": 1,
   "campaign_id": "santa-cruz",
-  "decisions": {},
+  "decisions": {
+    "CO-SANTA-CRUZ-003": {
+      "candidate_id": "CO-SANTA-CRUZ-003",
+      "decision": "approved",
+      "notes": "Approved via Telegram button",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-10T16:45:25.108146+00:00",
+      "source_run_id": "48586729176"
+    },
+    "CO-SANTA-CRUZ-002": {
+      "candidate_id": "CO-SANTA-CRUZ-002",
+      "decision": "approved",
+      "notes": "Approved via Telegram button",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-10T16:45:25.108146+00:00",
+      "source_run_id": "48586729176"
+    },
+    "CO-SANTA-CRUZ-001": {
+      "candidate_id": "CO-SANTA-CRUZ-001",
+      "decision": "approved",
+      "notes": "Approved via Telegram button",
+      "reviewer": "rajabhinav379-web",
+      "reviewed_at": "2026-12-10T16:45:25.108146+00:00",
+      "source_run_id": "48586729176"
+    }
+  },
   "notes": "Use owner-approved decisions only after watching each rendered clip.",
-  "updated_at": ""
+  "updated_at": "2026-12-10T16:45:25.108146+00:00"
 }
