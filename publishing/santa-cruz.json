@@ -14,13 +14,20 @@
       "error": "('invalid_client: The provided client secret is invalid.', {'error': 'invalid_client', 'error_description': 'The provided client secret is invalid.'})"
     },
     "CO-SANTA-CRUZ-001:instagram": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-SANTA-CRUZ-001",
       "platform": "instagram",
       "started_at": "2026-12-10T16:45:35.193294+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "48586729176"
+      "source_run_id": "48586729176",
+      "result": {
+        "media_id": "18099757007146566",
+        "container_id": "18003339566831253",
+        "video_url": "https://github.com/rajabhinav379-web/cliporbit-cloud/releases/download/ig-staging-temp/CO-SANTA-CRUZ-001-ig-reels-775b8008.mp4",
+        "status": "published"
+      },
+      "completed_at": "2026-12-10T16:47:13.070100+00:00"
     }
   },
-  "updated_at": "2026-12-10T16:45:35.193294+00:00"
+  "updated_at": "2026-12-10T16:47:13.070100+00:00"
 }
