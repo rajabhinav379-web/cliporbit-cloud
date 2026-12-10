@@ -1,6 +1,10 @@
+import io
+import os
 import sys
 import tempfile
 import unittest
+import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import engine.detect_moments as detector
+import engine.dropbox_fallback as dropbox_fallback
 import engine.publish as publisher
 import engine.render_candidates as renderer
 
@@ -126,6 +131,9 @@ class SantaCruzConfigFileTests(unittest.TestCase):
         self.assertIn('cron: "30 13 * * *"', dl_text)
         self.assertIn('cron: "30 14 * * *"', dl_text)
         self.assertIn('cron: "0 16 * * *"', dl_text)
+        self.assertIn("SANTA_CRUZ_DROPBOX_URL", dl_text)
+        self.assertIn("DROPBOX_FOLDER_URL", dl_text)
+        self.assertIn("engine/dropbox_fallback.py", dl_text)
 
 
 class SantaCruzEnforcementTests(unittest.TestCase):
@@ -246,6 +254,90 @@ class SantaCruzEnforcementTests(unittest.TestCase):
         for desc in (yt_desc, ig_desc):
             self.assertIn("#santacruzmedicinals", desc)
             self.assertIn("#vitaclips", desc)
+
+
+class DropboxFallbackTests(unittest.TestCase):
+    def test_normalize_dropbox_dl_url_forces_dl_1(self):
+        self.assertEqual(
+            dropbox_fallback.normalize_dropbox_dl_url(
+                "https://www.dropbox.com/scl/fo/abc123/xyz?rlkey=secret123&dl=0"
+            ),
+            "https://www.dropbox.com/scl/fo/abc123/xyz?rlkey=secret123&dl=1",
+        )
+        self.assertEqual(
+            dropbox_fallback.normalize_dropbox_dl_url("https://www.dropbox.com/s/abc/clip.mp4"),
+            "https://www.dropbox.com/s/abc/clip.mp4?dl=1",
+        )
+        with self.assertRaises(ValueError):
+            dropbox_fallback.normalize_dropbox_dl_url("http://www.dropbox.com/s/abc/clip.mp4")
+
+    def test_run_fallback_extracts_zip_and_merges_video_and_audio(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            zip_bytes_path = root / "archive.zip"
+            with zipfile.ZipFile(zip_bytes_path, "w") as zf:
+                zf.writestr("folder/santa-cruz-source-video.mp4", b"video-stream")
+                zf.writestr("folder/santa-cruz-source-audio.m4a", b"audio-stream")
+            zip_payload = zip_bytes_path.read_bytes()
+
+            output_mp4 = root / "source-episode.mp4"
+            merged_calls = []
+
+            def fake_download(url, dest, secrets, max_bytes=dropbox_fallback.MAX_DOWNLOAD_BYTES):
+                self.assertTrue(url.endswith("dl=1"))
+                dest.write_bytes(zip_payload)
+                return len(zip_payload)
+
+            def fake_merge(video_path, audio_path, out_path):
+                merged_calls.append((video_path.read_bytes(), audio_path.read_bytes(), out_path))
+                out_path.write_bytes(b"merged-mp4-bytes")
+
+            env = {"SANTA_CRUZ_DROPBOX_URL": "https://www.dropbox.com/scl/fo/abc/def?rlkey=TOK&dl=0"}
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                dropbox_fallback, "download_file", side_effect=fake_download
+            ), patch.object(
+                dropbox_fallback, "merge_video_audio", side_effect=fake_merge
+            ), redirect_stdout(stdout):
+                mode = dropbox_fallback.run_fallback(output_mp4)
+
+            self.assertEqual(mode, "zip_merged_video_audio")
+            self.assertEqual(output_mp4.read_bytes(), b"merged-mp4-bytes")
+            self.assertEqual(len(merged_calls), 1)
+            self.assertEqual(merged_calls[0][0], b"video-stream")
+            self.assertEqual(merged_calls[0][1], b"audio-stream")
+            self.assertNotIn("TOK", stdout.getvalue())
+
+    def test_run_fallback_handles_direct_mp4_and_redacts_secrets_on_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            output_mp4 = root / "source-episode.mp4"
+
+            def fake_download_mp4(url, dest, secrets, max_bytes=dropbox_fallback.MAX_DOWNLOAD_BYTES):
+                dest.write_bytes(b"\x00\x00\x00\x18ftypmp42direct-mp4")
+                return 26
+
+            env = {"DROPBOX_FOLDER_URL": "https://www.dropbox.com/s/secretkey/source.mp4?dl=0"}
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                dropbox_fallback, "download_file", side_effect=fake_download_mp4
+            ), redirect_stdout(stdout):
+                mode = dropbox_fallback.run_fallback(output_mp4)
+
+            self.assertEqual(mode, "direct_mp4")
+            self.assertTrue(output_mp4.is_file())
+            self.assertNotIn("secretkey", stdout.getvalue())
+
+            def fake_download_html(url, dest, secrets, max_bytes=dropbox_fallback.MAX_DOWNLOAD_BYTES):
+                dest.write_bytes(b"<!doctype html><html>error</html>")
+                return 31
+
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                dropbox_fallback, "download_file", side_effect=fake_download_html
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    dropbox_fallback.run_fallback(root / "bad.mp4")
+            self.assertNotIn("secretkey", str(ctx.exception))
 
 
 if __name__ == "__main__":

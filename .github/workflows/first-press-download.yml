@@ -74,7 +74,7 @@ jobs:
           set -euo pipefail
           python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
           python engine/validate_campaign.py
-          python -m py_compile engine/detect_moments.py engine/render_candidates.py engine/build_review_dashboard.py engine/send_telegram_review.py
+          python -m py_compile engine/detect_moments.py engine/render_candidates.py engine/build_review_dashboard.py engine/send_telegram_review.py engine/dropbox_fallback.py
           python - <<'PY'
           import os
           import yaml
@@ -131,9 +131,13 @@ jobs:
 
       - name: Download authorized YouTube campaign footage
         if: env.SOURCE_PROVIDER == 'youtube'
+        env:
+          SANTA_CRUZ_DROPBOX_URL: ${{ secrets.SANTA_CRUZ_DROPBOX_URL }}
+          DROPBOX_FOLDER_URL: ${{ secrets.DROPBOX_FOLDER_URL }}
         shell: bash
         run: |
           set -euo pipefail
+          set +x
           mkdir -p /tmp/cliporbit
           if ! command -v ffmpeg >/dev/null 2>&1; then
             sudo apt-get update -y
@@ -141,14 +145,20 @@ jobs:
           fi
           python -m pip install --disable-pip-version-check "yt-dlp>=2025.1.15"
           OUTPUT="/tmp/cliporbit/${EPISODE_FILENAME}"
-          yt-dlp \
+          rm -f "$OUTPUT"
+          if yt-dlp \
             --no-playlist \
             -f "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b" \
             --merge-output-format mp4 \
             -o "$OUTPUT" \
-            "$YOUTUBE_SOURCE_URL"
-          test -s "$OUTPUT"
-          echo "Downloaded approved YouTube source to $OUTPUT"
+            "$YOUTUBE_SOURCE_URL"; then
+            test -s "$OUTPUT"
+            echo "Downloaded approved YouTube source to $OUTPUT"
+          else
+            echo "yt-dlp failed; falling back to Dropbox source..."
+            rm -f "$OUTPUT"
+            python engine/dropbox_fallback.py --output "$OUTPUT"
+          fi
 
       - name: Download authorized Dropbox campaign footage
         if: env.SOURCE_PROVIDER == 'dropbox'
