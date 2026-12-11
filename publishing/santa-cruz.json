@@ -91,7 +91,15 @@
         "status": "uploaded"
       },
       "completed_at": "2026-12-11T14:27:48.523001+00:00"
+    },
+    "CO-SANTA-CRUZ-004:youtube": {
+      "status": "upload_started",
+      "candidate_id": "CO-SANTA-CRUZ-004",
+      "platform": "youtube",
+      "started_at": "2026-12-11T14:55:50.346646+00:00",
+      "actor": "rajabhinav379-web",
+      "source_run_id": "48740495688"
     }
   },
-  "updated_at": "2026-12-11T14:27:48.523001+00:00"
+  "updated_at": "2026-12-11T14:55:50.346646+00:00"
 }
