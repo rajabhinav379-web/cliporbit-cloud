@@ -6,7 +6,7 @@ on:
       campaign_id:
         description: Campaign ID
         required: true
-        default: first-press
+        default: santa-cruz
         type: string
       decisions_json:
         description: Paste the complete JSON exported by the review dashboard
@@ -18,7 +18,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: cliporbit-approval-${{ inputs.campaign_id }}
+  group: cliporbit-approval-${{ inputs.campaign_id || 'santa-cruz' }}
   cancel-in-progress: false
 
 jobs:

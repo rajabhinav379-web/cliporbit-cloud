@@ -12,6 +12,8 @@ import json
 import os
 import re
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -28,6 +30,78 @@ TEXT_CMD_RE = re.compile(
     r"^\s*/?(approve|reject)\s+([A-Z0-9][A-Z0-9_-]{2,40})\b(?:\s+(.*))?$",
     re.IGNORECASE,
 )
+
+
+class GitHubAPIError(RuntimeError):
+    """GitHub API error preserving HTTP status code for conflict retries."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    """Write JSON atomically via temp file in the destination directory and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def resolve_approval_entry(approvals: dict[str, Any], candidate_id: str, run_id: str) -> dict[str, Any]:
+    """Resolve an approval entry for candidate_id scoped to run_id, with legacy fallback."""
+    run_key = str(run_id or "").strip()
+    by_run = (approvals.get("decisions_by_run") or {}).get(run_key) or {}
+    if isinstance(by_run.get(candidate_id), dict) and by_run[candidate_id]:
+        return by_run[candidate_id]
+    decisions = approvals.get("decisions") or {}
+    scoped = decisions.get(f"{run_key}:{candidate_id}") if run_key else None
+    if isinstance(scoped, dict) and scoped:
+        return scoped
+    legacy = decisions.get(candidate_id)
+    return legacy if isinstance(legacy, dict) else {}
+
+
+def _entry_timestamp(entry: dict[str, Any]) -> str:
+    return str(entry.get("timestamp") or entry.get("reviewed_at") or "")
+
+
+def _merge_approval_entries(
+    ledger: dict[str, Any],
+    campaign_id: str,
+    run_id: str,
+    entries: list[dict[str, str]],
+    now: str,
+) -> dict[str, Any]:
+    """Merge run-scoped approval entries into a ledger without clobbering sibling runs."""
+    existing_campaign = ledger.get("campaign_id")
+    if existing_campaign and existing_campaign != campaign_id:
+        raise ValueError(f"Approvals ledger campaign mismatch: {existing_campaign} != {campaign_id}")
+    ledger.setdefault("schema_version", 1)
+    ledger["campaign_id"] = campaign_id
+    decisions_map = ledger.setdefault("decisions", {})
+    by_run_all = ledger.setdefault("decisions_by_run", {})
+    run_bucket = by_run_all.setdefault(str(run_id), {})
+    for entry in entries:
+        cid = entry["candidate_id"]
+        run_bucket[cid] = entry
+        prev = decisions_map.get(cid)
+        if not isinstance(prev, dict) or _entry_timestamp(prev) <= _entry_timestamp(entry):
+            decisions_map[cid] = entry
+    ledger["updated_at"] = now
+    return ledger
 
 
 def _gh_api(url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -51,8 +125,9 @@ def _gh_api(url: str, token: str, method: str = "GET", payload: dict[str, Any] |
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
-        raise RuntimeError(
-            f"GitHub API HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')[:300]}"
+        raise GitHubAPIError(
+            exc.code,
+            f"GitHub API HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')[:300]}",
         ) from None
 
 
@@ -158,6 +233,19 @@ def sync_approvals(
             pass
         parsed = parse_telegram_update(upd, chat_id, run_id, valid_cids)
         if not parsed:
+            cb = upd.get("callback_query")
+            if isinstance(cb, dict):
+                cb_chat_id = str(((cb.get("message") or {}).get("chat") or {}).get("id", "")).strip()
+                cb_id = str(cb.get("id", "")).strip()
+                if cb_chat_id == chat_id and cb_id:
+                    parts = str(cb.get("data", "")).strip().split("|", 2)
+                    if len(parts) == 3 and parts[1] and run_id and parts[1] != run_id:
+                        ack_msg = f"Ignored: button is for run {parts[1]}, active run is {run_id}"
+                    elif len(parts) == 3 and parts[2] not in valid_cids:
+                        ack_msg = f"Ignored: {parts[2]} is not in run {run_id}"
+                    else:
+                        ack_msg = "Ignored: unrecognized or expired approval action"
+                    callback_acks.append((cb_id, ack_msg))
             continue
         cid, decision, notes, cb_id = parsed
         parsed_decisions[cid] = {
@@ -166,7 +254,86 @@ def sync_approvals(
             "notes": notes,
         }
         if cb_id:
-            callback_acks.append((cb_id, f"{cid}: {decision}"))
+            callback_acks.append((cb_id, f"{cid}: {decision} (run {run_id})"))
+
+    if not parsed_decisions:
+        if max_update_id:
+            try:
+                telegram_request(
+                    token,
+                    "getUpdates",
+                    {"offset": max_update_id + 1, "timeout": 0},
+                    timeout=15,
+                    secrets=secrets,
+                )
+            except Exception as exc:
+                print(f"WARNING: Telegram offset ack failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
+        for cb_id, ack_text in callback_acks:
+            try:
+                telegram_request(
+                    token,
+                    "answerCallbackQuery",
+                    {"callback_query_id": cb_id, "text": ack_text[:180]},
+                    timeout=15,
+                    secrets=secrets,
+                )
+            except Exception as exc:
+                print(f"WARNING: answerCallbackQuery failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
+        print("No matching Telegram approval decisions for this package.")
+        return {"status": "no_matching_decisions", "recorded": []}
+
+    now = datetime.now(timezone.utc).isoformat()
+    if approvals_path.is_file():
+        ledger = json.loads(approvals_path.read_text(encoding="utf-8"))
+    else:
+        ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
+
+    recorded: list[dict[str, str]] = []
+    for cid, item in parsed_decisions.items():
+        entry = {
+            "candidate_id": cid,
+            "campaign_id": campaign_id,
+            "run_id": run_id,
+            "source_run_id": run_id,
+            "decision": item["decision"],
+            "notes": item["notes"],
+            "reviewer": reviewer,
+            "timestamp": now,
+            "reviewed_at": now,
+        }
+        recorded.append(entry)
+
+    _merge_approval_entries(ledger, campaign_id, run_id, recorded, now)
+    _atomic_write_json(approvals_path, ledger)
+
+    if github_token and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github_repo):
+        rel_path = f"approvals/{campaign_id}.json"
+        api_url = f"https://api.github.com/repos/{github_repo}/contents/{rel_path}"
+        max_attempts = 5
+        for attempt in range(1, max_attempts + 1):
+            remote = _gh_api(f"{api_url}?ref={ref}", github_token)
+            sha = remote.get("sha") if remote else None
+            if remote and remote.get("content"):
+                base_ledger = json.loads(base64.b64decode(remote["content"]).decode("utf-8"))
+            else:
+                base_ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
+            ledger_to_push = _merge_approval_entries(base_ledger, campaign_id, run_id, recorded, now)
+            body: dict[str, Any] = {
+                "message": f"Record Telegram review approvals for {campaign_id} (run {run_id})",
+                "content": base64.b64encode((json.dumps(ledger_to_push, indent=2) + "\n").encode("utf-8")).decode("ascii"),
+                "branch": ref,
+            }
+            if sha:
+                body["sha"] = sha
+            try:
+                _gh_api(api_url, github_token, method="PUT", payload=body)
+                _atomic_write_json(approvals_path, ledger_to_push)
+                break
+            except GitHubAPIError as exc:
+                if exc.status_code in {409, 422} and attempt < max_attempts:
+                    time.sleep(0.25 * attempt)
+                    continue
+                raise
 
     if max_update_id:
         try:
@@ -192,55 +359,23 @@ def sync_approvals(
         except Exception as exc:
             print(f"WARNING: answerCallbackQuery failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
 
-    if not parsed_decisions:
-        print("No matching Telegram approval decisions for this package.")
-        return {"status": "no_matching_decisions", "recorded": []}
-
-    now = datetime.now(timezone.utc).isoformat()
-    if approvals_path.is_file():
-        ledger = json.loads(approvals_path.read_text(encoding="utf-8"))
-    else:
-        ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}}
-
-    decisions_map = ledger.setdefault("decisions", {})
-    recorded: list[dict[str, str]] = []
-    for cid, item in parsed_decisions.items():
-        entry = {
-            "candidate_id": cid,
-            "decision": item["decision"],
-            "notes": item["notes"],
-            "reviewer": reviewer,
-            "reviewed_at": now,
-            "source_run_id": run_id,
-        }
-        decisions_map[cid] = entry
-        recorded.append(entry)
-    ledger["updated_at"] = now
-
-    approvals_path.parent.mkdir(parents=True, exist_ok=True)
-    approvals_path.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
-
-    if github_token and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github_repo):
-        rel_path = f"approvals/{campaign_id}.json"
-        api_url = f"https://api.github.com/repos/{github_repo}/contents/{rel_path}"
-        remote = _gh_api(f"{api_url}?ref={ref}", github_token)
-        sha = remote.get("sha") if remote else None
-        if remote and remote.get("content"):
-            remote_ledger = json.loads(base64.b64decode(remote["content"]).decode("utf-8"))
-            remote_ledger.setdefault("decisions", {}).update({r["candidate_id"]: r for r in recorded})
-            remote_ledger["updated_at"] = now
-            ledger_to_push = remote_ledger
-        else:
-            ledger_to_push = ledger
-        body: dict[str, Any] = {
-            "message": f"Record Telegram review approvals for {campaign_id}",
-            "content": base64.b64encode((json.dumps(ledger_to_push, indent=2) + "\n").encode("utf-8")).decode("ascii"),
-            "branch": ref,
-        }
-        if sha:
-            body["sha"] = sha
-        _gh_api(api_url, github_token, method="PUT", payload=body)
-        approvals_path.write_text(json.dumps(ledger_to_push, indent=2) + "\n", encoding="utf-8")
+    summary_lines = [
+        "ClipOrbit Approval Recorded",
+        f"Campaign: {campaign_id}",
+        f"Run ID: {run_id}",
+    ]
+    for r in recorded:
+        summary_lines.append(f"- {r['candidate_id']}: {r['decision']} (at {r['timestamp']})")
+    try:
+        telegram_request(
+            token,
+            "sendMessage",
+            {"chat_id": chat_id, "text": "\n".join(summary_lines)[:3900]},
+            timeout=15,
+            secrets=secrets,
+        )
+    except Exception as exc:
+        print(f"WARNING: Telegram confirmation message failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
 
     for r in recorded:
         print(f"TELEGRAM APPROVAL RECORDED: {r['candidate_id']} -> {r['decision']} (run {run_id})")
@@ -316,7 +451,6 @@ def plan_pending_uploads(
     run_id = str(manifest.get("source_run_id", "")).strip()
     destinations = campaign.get("publishing", {}).get("destinations", {})
     target_platforms = platforms or ["youtube", "instagram"]
-    decisions = approvals.get("decisions") or {}
     uploads = ledger.get("uploads") or {}
 
     plan: dict[str, list[str]] = {}
@@ -328,10 +462,12 @@ def plan_pending_uploads(
             cid = str(clip.get("candidate_id", "")).strip()
             if not cid:
                 continue
-            dec = decisions.get(cid) or {}
-            if dec.get("decision") != "approved" or str(dec.get("source_run_id", "")) != run_id:
+            dec = resolve_approval_entry(approvals, cid, run_id)
+            dec_run_id = str(dec.get("source_run_id") or dec.get("run_id") or "").strip()
+            dec_ts = str(dec.get("reviewed_at") or dec.get("timestamp") or "").strip()
+            if dec.get("decision") != "approved" or dec_run_id != run_id:
                 continue
-            if not dec.get("reviewer") or not dec.get("reviewed_at"):
+            if not dec.get("reviewer") or not dec_ts:
                 continue
             state = str((uploads.get(f"{cid}:{plat}") or {}).get("status", "")).strip()
             if state in {"upload_started", "published", "unknown_manual_review"}:

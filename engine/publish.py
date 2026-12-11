@@ -781,6 +781,19 @@ def notify_publish_report_telegram(
     return f"error: {last_err}"
 
 
+def _resolve_approval_entry(approvals: dict[str, Any], candidate_id: str, run_id: str) -> dict[str, Any]:
+    run_key = str(run_id or "").strip()
+    by_run = (approvals.get("decisions_by_run") or {}).get(run_key) or {}
+    if isinstance(by_run.get(candidate_id), dict) and by_run[candidate_id]:
+      return by_run[candidate_id]
+    decisions = approvals.get("decisions") or {}
+    scoped = decisions.get(f"{run_key}:{candidate_id}") if run_key else None
+    if isinstance(scoped, dict) and scoped:
+      return scoped
+    legacy = decisions.get(candidate_id)
+    return legacy if isinstance(legacy, dict) else {}
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--campaign",required=True,type=Path);p.add_argument("--eligibility",required=True,type=Path)
@@ -812,14 +825,16 @@ def main():
         if a.publish_live:
           for name in cred_map[plat]:
             if not os.getenv(name): issues.append(f"Missing live credential: {name}")
-      clips={x.get("candidate_id"):x for x in manifest.get("clips",[])}; ledger_approvals=approvals.get("decisions",{}); selected=[]
+      clips={x.get("candidate_id"):x for x in manifest.get("clips",[])}; selected=[]
       for item in ids:
         clip=clips.get(item)
         if not clip:issues.append(f"{item} is not in the selected artifact");continue
-        d=ledger_approvals.get(item,{})
+        d=_resolve_approval_entry(approvals, item, str(a.source_run_id))
+        d_run=str(d.get("source_run_id") or d.get("run_id") or "").strip()
+        d_ts=str(d.get("reviewed_at") or d.get("timestamp") or "").strip()
         if d.get("decision")!="approved":issues.append(f"{item} has no explicit approval")
-        if str(d.get("source_run_id"))!=str(a.source_run_id):issues.append(f"{item} approval is for a different processing run")
-        if not d.get("reviewer") or not d.get("reviewed_at"):issues.append(f"{item} approval metadata incomplete")
+        if d_run!=str(a.source_run_id):issues.append(f"{item} approval is for a different processing run")
+        if not d.get("reviewer") or not d_ts:issues.append(f"{item} approval metadata incomplete")
         selected.append(clip)
       issues.extend(eligibility_issues(campaign,eligibility))
       if campaign.get("submission",{}).get("method_confirmed") is not True:issues.append("Campaign submission method is unconfirmed")
