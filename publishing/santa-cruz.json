@@ -2,17 +2,6 @@
   "schema_version": 1,
   "campaign_id": "santa-cruz",
   "uploads": {
-    "CO-SANTA-CRUZ-001:youtube": {
-      "status": "unknown_manual_review",
-      "candidate_id": "CO-SANTA-CRUZ-001",
-      "platform": "youtube",
-      "started_at": "2026-12-10T16:45:27.439560+00:00",
-      "actor": "rajabhinav379-web",
-      "source_run_id": "48586729176",
-      "updated_at": "2026-12-10T16:45:29.464701+00:00",
-      "error_type": "RefreshError",
-      "error": "('invalid_client: The provided client secret is invalid.', {'error': 'invalid_client', 'error_description': 'The provided client secret is invalid.'})"
-    },
     "CO-SANTA-CRUZ-001:instagram": {
       "status": "published",
       "candidate_id": "CO-SANTA-CRUZ-001",
