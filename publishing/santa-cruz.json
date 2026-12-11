@@ -48,13 +48,20 @@
       "completed_at": "2026-12-10T16:50:26.011183+00:00"
     },
     "CO-SANTA-CRUZ-001:youtube": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-SANTA-CRUZ-001",
       "platform": "youtube",
       "started_at": "2026-12-11T14:27:31.529569+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "48586729176"
+      "source_run_id": "48586729176",
+      "result": {
+        "video_id": "rh40N24cCz8",
+        "url": "https://www.youtube.com/watch?v=rh40N24cCz8",
+        "privacy": "public",
+        "status": "uploaded"
+      },
+      "completed_at": "2026-12-11T14:27:36.840160+00:00"
     }
   },
-  "updated_at": "2026-12-11T14:27:31.529569+00:00"
+  "updated_at": "2026-12-11T14:27:36.840160+00:00"
 }
