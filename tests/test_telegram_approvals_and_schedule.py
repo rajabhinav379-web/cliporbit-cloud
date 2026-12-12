@@ -154,8 +154,8 @@ class TelegramInlineAndApprovalSyncTests(unittest.TestCase):
             self.assertTrue(entry["timestamp"])
             self.assertEqual(saved["decisions_by_run"]["48315898189"]["CO-FIRST-PRESS-008"], entry)
             methods = [m for m, _ in tg_calls]
-            self.assertEqual(methods, ["getUpdates", "getUpdates", "answerCallbackQuery", "sendMessage"])
-            self.assertEqual(tg_calls[1][1]["offset"], 502)
+            self.assertEqual(methods, ["getUpdates", "answerCallbackQuery", "getUpdates", "sendMessage"])
+            self.assertEqual(tg_calls[2][1]["offset"], 502)
             self.assertIn("48315898189", tg_calls[3][1]["text"])
             self.assertIn("CO-FIRST-PRESS-008", tg_calls[3][1]["text"])
             self.assertIn("approved", tg_calls[3][1]["text"])
@@ -250,7 +250,7 @@ class TelegramInlineAndApprovalSyncTests(unittest.TestCase):
             self.assertEqual(plan["youtube"], ["CO-FIRST-PRESS-008"])
             self.assertEqual(plan["instagram"], ["CO-FIRST-PRESS-007", "CO-FIRST-PRESS-008"])
 
-    def test_sync_approvals_acks_mismatched_and_unknown_callbacks_without_recording(self):
+    def test_sync_approvals_records_other_valid_campaign_runs_and_acks_unknowns(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             manifest_path = root / "manifest.json"
@@ -281,7 +281,7 @@ class TelegramInlineAndApprovalSyncTests(unittest.TestCase):
                             {
                                 "update_id": 601,
                                 "callback_query": {
-                                    "id": "cb_mismatch",
+                                    "id": "cb_other_run",
                                     "data": "ap|48586729176|CO-SANTA-CRUZ-001",
                                     "message": {"chat": {"id": -100999}},
                                 },
@@ -289,8 +289,16 @@ class TelegramInlineAndApprovalSyncTests(unittest.TestCase):
                             {
                                 "update_id": 602,
                                 "callback_query": {
-                                    "id": "cb_unknown",
+                                    "id": "cb_unknown_cid",
                                     "data": "ap|48740495688|CO-SANTA-CRUZ-999",
+                                    "message": {"chat": {"id": -100999}},
+                                },
+                            },
+                            {
+                                "update_id": 603,
+                                "callback_query": {
+                                    "id": "cb_other_campaign",
+                                    "data": "ap|48586729176|CO-FIRST-PRESS-008",
                                     "message": {"chat": {"id": -100999}},
                                 },
                             },
@@ -309,13 +317,175 @@ class TelegramInlineAndApprovalSyncTests(unittest.TestCase):
                     approvals_path=approvals_path,
                 )
 
-            self.assertEqual(res["status"], "no_matching_decisions")
+            self.assertEqual(res["status"], "recorded")
             acks = [fields for method, fields in tg_calls if method == "answerCallbackQuery"]
-            self.assertEqual([a["callback_query_id"] for a in acks], ["cb_mismatch", "cb_unknown"])
-            self.assertIn("48586729176", acks[0]["text"])
-            self.assertIn("48740495688", acks[0]["text"])
+            self.assertEqual(
+                [a["callback_query_id"] for a in acks],
+                ["cb_other_run", "cb_unknown_cid", "cb_other_campaign"],
+            )
             saved = json.loads(approvals_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["decisions"], {})
+            self.assertIn("CO-SANTA-CRUZ-001", saved["decisions_by_run"]["48586729176"])
+            self.assertEqual(saved["decisions_by_run"]["48586729176"]["CO-SANTA-CRUZ-001"]["run_id"], "48586729176")
+            self.assertEqual(saved["decisions"]["CO-SANTA-CRUZ-001"]["decision"], "approved")
+            self.assertNotIn("CO-SANTA-CRUZ-999", saved["decisions"])
+            self.assertNotIn("CO-FIRST-PRESS-008", saved["decisions"])
+
+    def test_sync_approvals_acks_before_github_write_handles_query_too_old_and_filters_expired_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_path = root / "manifest.json"
+            approvals_path = root / "approvals.json"
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "santa-cruz",
+                        "source_run_id": "48740495688",
+                        "clips": [
+                            {"candidate_id": "CO-SANTA-CRUZ-001"},
+                            {"candidate_id": "CO-SANTA-CRUZ-002"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            events = []
+
+            def fake_tg(token, method, fields, **kwargs):
+                events.append((f"tg:{method}", fields))
+                if method == "getUpdates" and "offset" not in fields:
+                    return {
+                        "ok": True,
+                        "result": [
+                            {
+                                "update_id": 650,
+                                "callback_query": {
+                                    "id": "cb_expired_run",
+                                    "data": "ap|48000000000|CO-SANTA-CRUZ-002",
+                                    "message": {"chat": {"id": -100999}},
+                                },
+                            },
+                            {
+                                "update_id": 651,
+                                "callback_query": {
+                                    "id": "cb_old_tap",
+                                    "data": "ap|48740495688|CO-SANTA-CRUZ-001",
+                                    "message": {"chat": {"id": -100999}},
+                                },
+                            },
+                        ],
+                    }
+                if method == "answerCallbackQuery" and fields.get("callback_query_id") == "cb_old_tap":
+                    raise RuntimeError(
+                        "Telegram HTTP 400: Bad Request: query is too old and response timeout expired or query ID is invalid"
+                    )
+                return {"ok": True}
+
+            def fake_gh_api(url, token, method="GET", payload=None):
+                events.append((f"gh:{method}", url))
+                if "/actions/artifacts" in url:
+                    return {
+                        "artifacts": [
+                            {"name": "cliporbit-review-package-48740495688", "expired": False},
+                            {"name": "cliporbit-review-package-48000000000", "expired": True},
+                        ]
+                    }
+                if method == "GET":
+                    remote = {"schema_version": 1, "campaign_id": "santa-cruz", "decisions": {}, "decisions_by_run": {}}
+                    return {
+                        "sha": "sha_1",
+                        "content": base64.b64encode(json.dumps(remote).encode("utf-8")).decode("ascii"),
+                    }
+                if method == "PUT":
+                    return {"commit": {"sha": "commit_ok"}}
+                raise AssertionError(method)
+
+            env = {"TELEGRAM_BOT_TOKEN": "123:TG_TOK", "TELEGRAM_CHAT_ID": "-100999"}
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                tg_sync, "telegram_request", side_effect=fake_tg
+            ), patch.object(tg_sync, "_gh_api", side_effect=fake_gh_api), redirect_stdout(stdout):
+                res = tg_sync.sync_approvals(
+                    campaign_id="santa-cruz",
+                    manifest_path=manifest_path,
+                    approvals_path=approvals_path,
+                    github_token="ghp_tok",
+                    github_repo="owner/repo",
+                )
+
+            self.assertEqual(res["status"], "recorded")
+            self.assertEqual([r["candidate_id"] for r in res["recorded"]], ["CO-SANTA-CRUZ-001"])
+            saved = json.loads(approvals_path.read_text(encoding="utf-8"))
+            self.assertIn("CO-SANTA-CRUZ-001", saved["decisions_by_run"]["48740495688"])
+            self.assertNotIn("48000000000", saved["decisions_by_run"])
+
+            # Verify answerCallbackQuery runs BEFORE GitHub Contents PUT and getUpdates offset ack
+            op_names = [name for name, _ in events]
+            first_ack_idx = op_names.index("tg:answerCallbackQuery")
+            gh_put_idx = op_names.index("gh:PUT")
+            offset_ack_idx = max(i for i, n in enumerate(op_names) if n == "tg:getUpdates")
+            self.assertLess(first_ack_idx, gh_put_idx)
+            self.assertLess(gh_put_idx, offset_ack_idx)
+            self.assertIn("already expired before ack", stdout.getvalue())
+
+    def test_sync_approvals_multi_run_same_candidate_batch_preserves_both_runs(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_path = root / "manifest.json"
+            approvals_path = root / "approvals.json"
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "santa-cruz",
+                        "source_run_id": "48740495688",
+                        "clips": [{"candidate_id": "CO-SANTA-CRUZ-001"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def fake_tg(token, method, fields, **kwargs):
+                if method == "getUpdates" and "offset" not in fields:
+                    return {
+                        "ok": True,
+                        "result": [
+                            {
+                                "update_id": 701,
+                                "callback_query": {
+                                    "id": "cb_run1",
+                                    "data": "ap|48586729176|CO-SANTA-CRUZ-001",
+                                    "message": {"chat": {"id": -100999}},
+                                },
+                            },
+                            {
+                                "update_id": 702,
+                                "callback_query": {
+                                    "id": "cb_run2",
+                                    "data": "rj|48740495688|CO-SANTA-CRUZ-001",
+                                    "message": {"chat": {"id": -100999}},
+                                },
+                            },
+                        ],
+                    }
+                return {"ok": True}
+
+            env = {"TELEGRAM_BOT_TOKEN": "123:TG_TOK", "TELEGRAM_CHAT_ID": "-100999"}
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                tg_sync, "telegram_request", side_effect=fake_tg
+            ), redirect_stdout(stdout):
+                res = tg_sync.sync_approvals(
+                    campaign_id="santa-cruz",
+                    manifest_path=manifest_path,
+                    approvals_path=approvals_path,
+                )
+
+            self.assertEqual(res["status"], "recorded")
+            self.assertEqual(len(res["recorded"]), 2)
+            saved = json.loads(approvals_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["decisions_by_run"]["48586729176"]["CO-SANTA-CRUZ-001"]["decision"], "approved")
+            self.assertEqual(saved["decisions_by_run"]["48740495688"]["CO-SANTA-CRUZ-001"]["decision"], "rejected")
+            self.assertEqual(saved["decisions"]["CO-SANTA-CRUZ-001"]["run_id"], "48740495688")
 
     def test_sync_approvals_retries_409_conflict_and_preserves_multi_run_approvals(self):
         with tempfile.TemporaryDirectory() as td:

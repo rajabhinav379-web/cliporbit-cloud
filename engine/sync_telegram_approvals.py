@@ -74,8 +74,10 @@ def resolve_approval_entry(approvals: dict[str, Any], candidate_id: str, run_id:
     return legacy if isinstance(legacy, dict) else {}
 
 
-def _entry_timestamp(entry: dict[str, Any]) -> str:
-    return str(entry.get("timestamp") or entry.get("reviewed_at") or "")
+def _entry_sort_key(entry: dict[str, Any]) -> tuple[str, int]:
+    ts = str(entry.get("timestamp") or entry.get("reviewed_at") or "")
+    rid = str(entry.get("run_id") or entry.get("source_run_id") or "")
+    return ts, int(rid) if rid.isdigit() else 0
 
 
 def _merge_approval_entries(
@@ -93,12 +95,13 @@ def _merge_approval_entries(
     ledger["campaign_id"] = campaign_id
     decisions_map = ledger.setdefault("decisions", {})
     by_run_all = ledger.setdefault("decisions_by_run", {})
-    run_bucket = by_run_all.setdefault(str(run_id), {})
     for entry in entries:
         cid = entry["candidate_id"]
+        target_run_id = str(entry.get("run_id") or entry.get("source_run_id") or run_id).strip()
+        run_bucket = by_run_all.setdefault(target_run_id, {})
         run_bucket[cid] = entry
         prev = decisions_map.get(cid)
-        if not isinstance(prev, dict) or _entry_timestamp(prev) <= _entry_timestamp(entry):
+        if not isinstance(prev, dict) or _entry_sort_key(prev) <= _entry_sort_key(entry):
             decisions_map[cid] = entry
     ledger["updated_at"] = now
     return ledger
@@ -179,6 +182,110 @@ def parse_telegram_update(
     return None
 
 
+def _list_active_review_package_run_ids(repo: str, github_token: str) -> set[str] | None:
+    """Return active non-expired review-package run IDs from GitHub Actions artifacts, or None if unavailable."""
+    if not github_token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        return None
+    try:
+        resp = _gh_api(
+            f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=100",
+            github_token,
+        )
+    except Exception:
+        return None
+    if not isinstance(resp, dict) or not isinstance(resp.get("artifacts"), list):
+        return None
+    prefix = "cliporbit-review-package-"
+    run_ids: set[str] = set()
+    for art in resp["artifacts"]:
+        if art.get("expired") is True:
+            continue
+        name = str(art.get("name") or "")
+        if name.startswith(prefix):
+            rid = name[len(prefix):]
+            if rid.isdigit():
+                run_ids.add(rid)
+    return run_ids
+
+
+def parse_telegram_update_for_campaign(
+    update: dict[str, Any],
+    allowed_chat_id: str,
+    campaign_id: str,
+    manifest_run_id: str,
+    manifest_cids: set[str],
+    valid_run_ids: set[str] | None = None,
+) -> tuple[str, str, str, str, str | None] | None:
+    """Parse one Telegram update into (run_id, candidate_id, decision, notes, callback_query_id) or None.
+
+    Accepts callbacks for any valid review-package run of ``campaign_id`` so clicks from earlier
+    review batches are preserved instead of being discarded when a newer run completes.
+    """
+    cb = update.get("callback_query")
+    if isinstance(cb, dict):
+        msg = cb.get("message") or {}
+        chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
+        if chat_id != allowed_chat_id:
+            return None
+        raw_data = str(cb.get("data", "")).strip()
+        parts = raw_data.split("|", 2)
+        if len(parts) != 3:
+            return None
+        action, cb_run_id, raw_cid = parts
+        cb_run_id = cb_run_id.strip()
+        cid = raw_cid.strip().upper()
+        if action not in {"ap", "rj"} or not cb_run_id.isdigit():
+            return None
+
+        if cb_run_id == manifest_run_id:
+            if cid not in manifest_cids:
+                return None
+        else:
+            if valid_run_ids is not None and cb_run_id not in valid_run_ids and cb_run_id != manifest_run_id:
+                return None
+            expected_prefix = f"CO-{campaign_id.upper()}-"
+            matches_campaign = cid.startswith(expected_prefix) and len(cid) > len(expected_prefix)
+            if cid not in manifest_cids and not (matches_campaign and re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{2,40}", cid)):
+                return None
+
+        cb_id = str(cb.get("id", ""))
+        if action == "ap":
+            return cb_run_id, cid, "approved", "Approved via Telegram button", cb_id
+        return cb_run_id, cid, "rejected", "Rejected via Telegram button", cb_id
+
+    parsed = parse_telegram_update(update, allowed_chat_id, manifest_run_id, manifest_cids)
+    if not parsed:
+        return None
+    cid, decision, notes, cb_id = parsed
+    return manifest_run_id, cid, decision, notes, cb_id
+
+
+def _answer_callback_queries(
+    token: str,
+    callback_acks: list[tuple[str, str]],
+    secrets: list[str],
+) -> None:
+    """Promptly acknowledge Telegram callback queries, treating expired query errors as non-fatal."""
+    for cb_id, ack_text in callback_acks:
+        try:
+            telegram_request(
+                token,
+                "answerCallbackQuery",
+                {"callback_query_id": cb_id, "text": ack_text[:180]},
+                timeout=15,
+                secrets=secrets,
+            )
+        except Exception as exc:
+            err_msg = str(redact_secrets(exc, secrets))
+            low = err_msg.lower()
+            if "query is too old" in low or "query id is invalid" in low:
+                print(
+                    f"INFO: Telegram callback {cb_id} already expired before ack (decision still processed): {err_msg}"
+                )
+            else:
+                print(f"WARNING: answerCallbackQuery failed: {err_msg}", file=sys.stderr)
+
+
 def sync_approvals(
     *,
     campaign_id: str,
@@ -211,7 +318,7 @@ def sync_approvals(
     updates_resp = telegram_request(
         token,
         "getUpdates",
-        {"timeout": 0, "allowed_updates": ["callback_query", "message"]},
+        {"timeout": 0, "limit": 100, "allowed_updates": ["callback_query", "message"]},
         timeout=30,
         secrets=secrets,
     )
@@ -220,7 +327,20 @@ def sync_approvals(
         print("No pending Telegram approval updates.")
         return {"status": "no_updates", "recorded": []}
 
-    parsed_decisions: dict[str, dict[str, str]] = {}
+    valid_run_ids: set[str] | None = None
+    has_other_run_cb = any(
+        isinstance(upd.get("callback_query"), dict)
+        and (lambda parts: len(parts) == 3 and parts[1].strip().isdigit() and parts[1].strip() != run_id)(
+            str((upd.get("callback_query") or {}).get("data", "")).strip().split("|", 2)
+        )
+        for upd in updates
+    )
+    if has_other_run_cb and github_token and github_repo:
+        active_ids = _list_active_review_package_run_ids(github_repo, github_token)
+        if active_ids is not None:
+            valid_run_ids = active_ids | {run_id}
+
+    parsed_decisions: dict[tuple[str, str], dict[str, str]] = {}
     callback_acks: list[tuple[str, str]] = []
     max_update_id = 0
 
@@ -231,7 +351,14 @@ def sync_approvals(
                 max_update_id = uid
         except (TypeError, ValueError):
             pass
-        parsed = parse_telegram_update(upd, chat_id, run_id, valid_cids)
+        parsed = parse_telegram_update_for_campaign(
+            upd,
+            chat_id,
+            campaign_id,
+            run_id,
+            valid_cids,
+            valid_run_ids=valid_run_ids,
+        )
         if not parsed:
             cb = upd.get("callback_query")
             if isinstance(cb, dict):
@@ -239,22 +366,28 @@ def sync_approvals(
                 cb_id = str(cb.get("id", "")).strip()
                 if cb_chat_id == chat_id and cb_id:
                     parts = str(cb.get("data", "")).strip().split("|", 2)
-                    if len(parts) == 3 and parts[1] and run_id and parts[1] != run_id:
-                        ack_msg = f"Ignored: button is for run {parts[1]}, active run is {run_id}"
-                    elif len(parts) == 3 and parts[2] not in valid_cids:
-                        ack_msg = f"Ignored: {parts[2]} is not in run {run_id}"
+                    if len(parts) == 3 and valid_run_ids is not None and parts[1].strip() not in valid_run_ids:
+                        ack_msg = f"Ignored: review package for run {parts[1].strip()} expired or missing"
+                    elif len(parts) == 3:
+                        ack_msg = f"Ignored: {parts[2].strip()} is not a valid candidate for {campaign_id}"
                     else:
                         ack_msg = "Ignored: unrecognized or expired approval action"
                     callback_acks.append((cb_id, ack_msg))
             continue
-        cid, decision, notes, cb_id = parsed
-        parsed_decisions[cid] = {
+        target_run_id, cid, decision, notes, cb_id = parsed
+        parsed_decisions[(target_run_id, cid)] = {
+            "run_id": target_run_id,
             "candidate_id": cid,
             "decision": decision,
             "notes": notes,
         }
         if cb_id:
-            callback_acks.append((cb_id, f"{cid}: {decision} (run {run_id})"))
+            callback_acks.append((cb_id, f"{cid}: {decision} (run {target_run_id})"))
+
+    # Acknowledge callback queries immediately before slow disk/GitHub persistence
+    # so Telegram buttons stop spinning and live taps don't hit query-too-old.
+    if callback_acks:
+        _answer_callback_queries(token, callback_acks, secrets)
 
     if not parsed_decisions:
         if max_update_id:
@@ -268,17 +401,6 @@ def sync_approvals(
                 )
             except Exception as exc:
                 print(f"WARNING: Telegram offset ack failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
-        for cb_id, ack_text in callback_acks:
-            try:
-                telegram_request(
-                    token,
-                    "answerCallbackQuery",
-                    {"callback_query_id": cb_id, "text": ack_text[:180]},
-                    timeout=15,
-                    secrets=secrets,
-                )
-            except Exception as exc:
-                print(f"WARNING: answerCallbackQuery failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
         print("No matching Telegram approval decisions for this package.")
         return {"status": "no_matching_decisions", "recorded": []}
 
@@ -289,12 +411,12 @@ def sync_approvals(
         ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
 
     recorded: list[dict[str, str]] = []
-    for cid, item in parsed_decisions.items():
+    for (target_run_id, cid), item in parsed_decisions.items():
         entry = {
             "candidate_id": cid,
             "campaign_id": campaign_id,
-            "run_id": run_id,
-            "source_run_id": run_id,
+            "run_id": target_run_id,
+            "source_run_id": target_run_id,
             "decision": item["decision"],
             "notes": item["notes"],
             "reviewer": reviewer,
@@ -310,6 +432,7 @@ def sync_approvals(
         rel_path = f"approvals/{campaign_id}.json"
         api_url = f"https://api.github.com/repos/{github_repo}/contents/{rel_path}"
         max_attempts = 5
+        run_summary = ", ".join(dict.fromkeys(r["run_id"] for r in recorded))
         for attempt in range(1, max_attempts + 1):
             remote = _gh_api(f"{api_url}?ref={ref}", github_token)
             sha = remote.get("sha") if remote else None
@@ -319,7 +442,7 @@ def sync_approvals(
                 base_ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
             ledger_to_push = _merge_approval_entries(base_ledger, campaign_id, run_id, recorded, now)
             body: dict[str, Any] = {
-                "message": f"Record Telegram review approvals for {campaign_id} (run {run_id})",
+                "message": f"Record Telegram review approvals for {campaign_id} (runs: {run_summary})",
                 "content": base64.b64encode((json.dumps(ledger_to_push, indent=2) + "\n").encode("utf-8")).decode("ascii"),
                 "branch": ref,
             }
@@ -347,25 +470,16 @@ def sync_approvals(
         except Exception as exc:
             print(f"WARNING: Telegram offset ack failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
 
-    for cb_id, ack_text in callback_acks:
-        try:
-            telegram_request(
-                token,
-                "answerCallbackQuery",
-                {"callback_query_id": cb_id, "text": ack_text[:180]},
-                timeout=15,
-                secrets=secrets,
-            )
-        except Exception as exc:
-            print(f"WARNING: answerCallbackQuery failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
-
+    run_ids_summary = ", ".join(dict.fromkeys(r["run_id"] for r in recorded))
     summary_lines = [
         "ClipOrbit Approval Recorded",
         f"Campaign: {campaign_id}",
-        f"Run ID: {run_id}",
+        f"Run ID: {run_ids_summary}",
     ]
     for r in recorded:
-        summary_lines.append(f"- {r['candidate_id']}: {r['decision']} (at {r['timestamp']})")
+        summary_lines.append(
+            f"- {r['candidate_id']} (run {r['run_id']}): {r['decision']} (at {r['timestamp']})"
+        )
     try:
         telegram_request(
             token,
@@ -378,7 +492,7 @@ def sync_approvals(
         print(f"WARNING: Telegram confirmation message failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
 
     for r in recorded:
-        print(f"TELEGRAM APPROVAL RECORDED: {r['candidate_id']} -> {r['decision']} (run {run_id})")
+        print(f"TELEGRAM APPROVAL RECORDED: {r['candidate_id']} -> {r['decision']} (run {r['run_id']})")
     return {"status": "recorded", "recorded": recorded}
 
 
