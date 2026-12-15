@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fetch read-only YouTube channel and upload analytics for ClipOrbit.
+"""Fetch read-only YouTube and Instagram analytics for ClipOrbit.
 
-Refreshes YouTube OAuth credentials, collects channel stats and recent
-uploads, optionally generates a concise Gemini summary, and optionally sends
-the report to Telegram. Never publishes content or leaks secrets.
+Refreshes YouTube OAuth credentials and/or queries Meta Graph API for
+Instagram Business Reels metrics, optionally generates a concise Gemini summary,
+and optionally sends the report to Telegram. Never publishes content or leaks secrets.
 """
 from __future__ import annotations
 
@@ -31,6 +31,8 @@ from engine.send_telegram_review import (  # noqa: E402
 
 YOUTUBE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
+INSTAGRAM_GRAPH_BASE = "https://graph.facebook.com"
+DEFAULT_INSTAGRAM_GRAPH_VERSION = "v22.0"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
@@ -217,6 +219,189 @@ def fetch_channel_and_uploads(
     return channel_info, uploads
 
 
+def instagram_get(
+    path: str,
+    params: dict[str, Any],
+    access_token: str,
+    secrets: list[str],
+    *,
+    graph_version: str = DEFAULT_INSTAGRAM_GRAPH_VERSION,
+) -> dict[str, Any]:
+    """Call a read-only Meta Graph API endpoint using Bearer authentication."""
+    clean_path = path.lstrip("/")
+    query = urllib.parse.urlencode(params)
+    url = f"{INSTAGRAM_GRAPH_BASE}/{graph_version}/{clean_path}"
+    if query:
+        url = f"{url}?{query}"
+    return http_json(
+        url,
+        method="GET",
+        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+        timeout=30,
+        secrets=secrets,
+    )
+
+
+def _extract_ig_insight_value(item: dict[str, Any]) -> int:
+    values = item.get("values")
+    if isinstance(values, list) and values:
+        return _int_stat({"v": values[0].get("value", 0)}, "v")
+    total_val = item.get("total_value")
+    if isinstance(total_val, dict):
+        return _int_stat({"v": total_val.get("value", 0)}, "v")
+    return 0
+
+
+def fetch_instagram_profile_and_media(
+    account_id: str,
+    access_token: str,
+    max_media: int,
+    secrets: list[str],
+    *,
+    graph_version: str = DEFAULT_INSTAGRAM_GRAPH_VERSION,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Fetch read-only Instagram Business account stats and recent media/Reels insights."""
+    profile = instagram_get(
+        account_id,
+        {"fields": "id,username,name,followers_count,follows_count,media_count"},
+        access_token,
+        secrets,
+        graph_version=graph_version,
+    )
+    if not profile or not (profile.get("id") or profile.get("username")):
+        raise RuntimeError("No Instagram Business account data returned for the configured account ID")
+
+    ig_profile = {
+        "account_id": str(profile.get("id") or account_id),
+        "username": str(profile.get("username", "")),
+        "name": str(profile.get("name", "")),
+        "followers_count": _int_stat(profile, "followers_count"),
+        "follows_count": _int_stat(profile, "follows_count"),
+        "media_count": _int_stat(profile, "media_count"),
+    }
+
+    if max_media <= 0:
+        return ig_profile, []
+
+    media_resp = instagram_get(
+        f"{account_id}/media",
+        {
+            "fields": "id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count",
+            "limit": min(max_media, 50),
+        },
+        access_token,
+        secrets,
+        graph_version=graph_version,
+    )
+    items = media_resp.get("data") or []
+    media_list: list[dict[str, Any]] = []
+    for m in items[:max_media]:
+        mid = str(m.get("id", "")).strip()
+        if not mid:
+            continue
+        metrics: dict[str, int] = {"views": 0, "reach": 0, "saved": 0, "shares": 0}
+        insights_available = False
+        for metric_param in ("views,reach,saved,shares", "plays,reach,saved,shares", "reach,saved,shares"):
+            try:
+                ins = instagram_get(
+                    f"{mid}/insights",
+                    {"metric": metric_param},
+                    access_token,
+                    secrets,
+                    graph_version=graph_version,
+                )
+                for row in ins.get("data") or []:
+                    name = str(row.get("name", "")).strip()
+                    val = _extract_ig_insight_value(row)
+                    if name == "plays" and metrics["views"] == 0:
+                        metrics["views"] = val
+                    elif name in metrics:
+                        metrics[name] = val
+                insights_available = True
+                break
+            except Exception:
+                continue
+
+        caption_raw = str(m.get("caption", "") or "").strip().replace("\n", " ")
+        media_list.append(
+            {
+                "media_id": mid,
+                "caption": truncate_text(caption_raw, 120) if caption_raw else "",
+                "media_type": str(m.get("media_type", "")),
+                "media_product_type": str(m.get("media_product_type", "")),
+                "permalink": str(m.get("permalink", "")),
+                "published_at": str(m.get("timestamp", "")),
+                "like_count": _int_stat(m, "like_count"),
+                "comment_count": _int_stat(m, "comments_count"),
+                "views": metrics["views"],
+                "reach": metrics["reach"],
+                "saved": metrics["saved"],
+                "shares": metrics["shares"],
+                "insights_available": insights_available,
+            }
+        )
+
+    media_list.sort(key=lambda x: x.get("published_at", ""), reverse=True)
+    return ig_profile, media_list
+
+
+def summarize_instagram_media(
+    media: list[dict[str, Any]],
+    window_days: int,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Compute aggregate statistics for recent Instagram Reels/media and the weekly window."""
+    ref_now = now or datetime.now(timezone.utc)
+    cutoff = ref_now - timedelta(days=window_days)
+
+    recent_window: list[dict[str, Any]] = []
+    for item in media:
+        raw_ts = item.get("published_at", "")
+        if not raw_ts:
+            continue
+        try:
+            ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if ts >= cutoff:
+            recent_window.append(item)
+
+    top_media = (
+        max(media, key=lambda x: (x.get("views", 0), x.get("like_count", 0), x.get("reach", 0)))
+        if media
+        else None
+    )
+    return {
+        "fetched_count": len(media),
+        "total_views": sum(m.get("views", 0) for m in media),
+        "total_reach": sum(m.get("reach", 0) for m in media),
+        "total_likes": sum(m.get("like_count", 0) for m in media),
+        "total_comments": sum(m.get("comment_count", 0) for m in media),
+        "total_saved": sum(m.get("saved", 0) for m in media),
+        "total_shares": sum(m.get("shares", 0) for m in media),
+        "window_days": window_days,
+        "window_media_count": len(recent_window),
+        "window_views": sum(m.get("views", 0) for m in recent_window),
+        "window_reach": sum(m.get("reach", 0) for m in recent_window),
+        "window_likes": sum(m.get("like_count", 0) for m in recent_window),
+        "window_comments": sum(m.get("comment_count", 0) for m in recent_window),
+        "window_saved": sum(m.get("saved", 0) for m in recent_window),
+        "window_shares": sum(m.get("shares", 0) for m in recent_window),
+        "top_media": (
+            {
+                "media_id": top_media["media_id"],
+                "caption": top_media["caption"],
+                "views": top_media["views"],
+                "reach": top_media["reach"],
+                "like_count": top_media["like_count"],
+                "permalink": top_media["permalink"],
+            }
+            if top_media
+            else None
+        ),
+    }
+
+
 def summarize_uploads(
     uploads: list[dict[str, Any]],
     window_days: int,
@@ -271,7 +456,7 @@ def generate_gemini_summary(
     """Ask Gemini API for a concise weekly performance summary."""
     prompt = (
         "You are a concise analytics assistant for ClipOrbit Studio. "
-        "Summarize the YouTube channel and recent upload performance data below in plain text "
+        "Summarize the YouTube and/or Instagram performance data below in plain text "
         "(maximum 5 bullet points, under 700 characters total). "
         "Cite only numbers present in the JSON; do not invent metrics or recommend automated actions.\n\n"
         + json.dumps(report_context, indent=2)
@@ -306,10 +491,12 @@ def generate_gemini_summary(
 def format_markdown_report(report: dict[str, Any]) -> str:
     """Render the weekly analytics report as clean Markdown."""
     lines = [
-        "# ClipOrbit Weekly YouTube Analytics",
+        "# ClipOrbit Weekly Analytics",
         "",
         f"- Generated at: {report['generated_at']}",
         f"- Status: {report['status']}",
+        f"- YouTube status: {report.get('youtube_status', 'unknown')}",
+        f"- Instagram status: {report.get('instagram_status', 'unknown')}",
         f"- Window: last {report['window_days']} days",
     ]
     if report.get("note"):
@@ -320,7 +507,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "## Channel",
+                "## YouTube Channel",
                 f"- Title: {ch.get('title', '')} ({ch.get('channel_id', '')})",
                 f"- Subscribers: {ch.get('subscriber_count', 0):,}",
                 f"- Total views: {ch.get('view_count', 0):,}",
@@ -333,7 +520,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "## Recent Uploads Summary",
+                "## YouTube Recent Uploads Summary",
                 f"- Recent uploads inspected: {summary['fetched_count']}",
                 f"- Uploads in last {summary['window_days']} days: {summary['window_upload_count']}",
                 f"- Views (window / fetched): {summary['window_views']:,} / {summary['total_views']:,}",
@@ -344,11 +531,48 @@ def format_markdown_report(report: dict[str, Any]) -> str:
 
     uploads = report.get("recent_uploads") or []
     if uploads:
-        lines.extend(["", "## Recent Videos", ""])
+        lines.extend(["", "## Recent YouTube Videos", ""])
         for u in uploads[:10]:
             lines.append(
                 f"- {u['title']} ({u['video_id']}, {u['privacy_status']}) — "
                 f"{u['view_count']:,} views, {u['like_count']:,} likes, {u['published_at']}"
+            )
+
+    ig = report.get("instagram")
+    if ig:
+        lines.extend(
+            [
+                "",
+                "## Instagram Account",
+                f"- Handle: @{ig.get('username', '')} ({ig.get('account_id', '')})",
+                f"- Followers: {ig.get('followers_count', 0):,}",
+                f"- Total posts/Reels: {ig.get('media_count', 0):,}",
+            ]
+        )
+
+    ig_summary = report.get("instagram_summary")
+    if ig_summary:
+        lines.extend(
+            [
+                "",
+                "## Instagram Recent Media Summary",
+                f"- Recent media inspected: {ig_summary['fetched_count']}",
+                f"- Posts/Reels in last {ig_summary['window_days']} days: {ig_summary['window_media_count']}",
+                f"- Views (window / fetched): {ig_summary['window_views']:,} / {ig_summary['total_views']:,}",
+                f"- Reach (window / fetched): {ig_summary['window_reach']:,} / {ig_summary['total_reach']:,}",
+                f"- Likes / Comments / Shares (window): "
+                f"{ig_summary['window_likes']:,} / {ig_summary['window_comments']:,} / {ig_summary['window_shares']:,}",
+            ]
+        )
+
+    ig_media = report.get("instagram_media") or []
+    if ig_media:
+        lines.extend(["", "## Recent Instagram Reels & Media", ""])
+        for m in ig_media[:10]:
+            label = m.get("caption") or m["media_id"]
+            lines.append(
+                f"- {label} ({m['media_id']}, {m.get('media_product_type') or m.get('media_type', '')}) — "
+                f"{m['views']:,} views, {m['reach']:,} reach, {m['like_count']:,} likes, {m['published_at']}"
             )
 
     if report.get("gemini_summary"):
@@ -361,6 +585,8 @@ def format_telegram_report(report: dict[str, Any]) -> str:
     """Build a concise plain-text Telegram summary message."""
     ch = report.get("channel") or {}
     summary = report.get("recent_uploads_summary") or {}
+    ig = report.get("instagram") or {}
+    ig_summary = report.get("instagram_summary") or {}
     lines = [
         f"ClipOrbit Weekly Analytics ({report['status']})",
         f"Generated: {report['generated_at']}",
@@ -368,22 +594,40 @@ def format_telegram_report(report: dict[str, Any]) -> str:
     if ch:
         lines.extend(
             [
-                f"Channel: {ch.get('title', 'Unknown')} ({ch.get('channel_id', '')})",
-                f"Subscribers: {ch.get('subscriber_count', 0):,} | "
+                f"YouTube: {ch.get('title', 'Unknown')} ({ch.get('channel_id', '')})",
+                f"YT Subscribers: {ch.get('subscriber_count', 0):,} | "
                 f"Total Views: {ch.get('view_count', 0):,} | "
                 f"Videos: {ch.get('video_count', 0):,}",
             ]
         )
     if summary:
         lines.append(
-            f"Last {summary.get('window_days', 7)}d: "
+            f"YT Last {summary.get('window_days', 7)}d: "
             f"{summary.get('window_upload_count', 0)} uploads, "
             f"{summary.get('window_views', 0):,} views, "
             f"{summary.get('window_likes', 0):,} likes"
         )
         top = summary.get("top_upload")
         if top:
-            lines.append(f"Top recent upload: {top['title']} ({top['view_count']:,} views)")
+            lines.append(f"YT Top upload: {top['title']} ({top['view_count']:,} views)")
+    if ig:
+        lines.append(
+            f"Instagram: @{ig.get('username', 'unknown')} | "
+            f"Followers: {ig.get('followers_count', 0):,} | "
+            f"Media: {ig.get('media_count', 0):,}"
+        )
+    if ig_summary:
+        lines.append(
+            f"IG Last {ig_summary.get('window_days', 7)}d: "
+            f"{ig_summary.get('window_media_count', 0)} posts, "
+            f"{ig_summary.get('window_views', 0):,} views, "
+            f"{ig_summary.get('window_reach', 0):,} reach, "
+            f"{ig_summary.get('window_likes', 0):,} likes"
+        )
+        top_ig = ig_summary.get("top_media")
+        if top_ig:
+            title_ig = top_ig.get("caption") or top_ig["media_id"]
+            lines.append(f"IG Top Reel: {title_ig} ({top_ig['views']:,} views)")
     if report.get("gemini_summary"):
         lines.extend(["", "Gemini Summary:", str(report["gemini_summary"])])
     if report.get("note"):
@@ -439,6 +683,9 @@ def main(argv: list[str] | None = None) -> int:
     client_id = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
     client_secret = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
     refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip()
+    ig_account_id = os.getenv("INSTAGRAM_BUSINESS_ACCOUNT_ID", "").strip()
+    ig_access_token = os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip()
+    ig_graph_version = os.getenv("INSTAGRAM_GRAPH_API_VERSION", DEFAULT_INSTAGRAM_GRAPH_VERSION).strip() or DEFAULT_INSTAGRAM_GRAPH_VERSION
     gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip()
     telegram_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     telegram_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -449,6 +696,8 @@ def main(argv: list[str] | None = None) -> int:
             client_id,
             client_secret,
             refresh_token,
+            ig_account_id,
+            ig_access_token,
             gemini_api_key,
             telegram_token,
             telegram_chat_id,
@@ -463,9 +712,14 @@ def main(argv: list[str] | None = None) -> int:
         "window_days": args.days,
         "status": "pending",
         "automatic_publishing": False,
+        "youtube_status": "skipped",
+        "instagram_status": "skipped",
         "channel": None,
         "recent_uploads_summary": None,
         "recent_uploads": [],
+        "instagram": None,
+        "instagram_summary": None,
+        "instagram_media": [],
         "gemini_status": "skipped",
         "gemini_summary": None,
         "telegram_status": "skipped",
@@ -480,40 +734,95 @@ def main(argv: list[str] | None = None) -> int:
         )
         if not val
     ]
-    if missing_yt:
+    missing_ig = [
+        name
+        for name, val in (
+            ("INSTAGRAM_BUSINESS_ACCOUNT_ID", ig_account_id),
+            ("INSTAGRAM_ACCESS_TOKEN", ig_access_token),
+        )
+        if not val
+    ]
+    has_yt = not missing_yt
+    has_ig = not missing_ig
+
+    if not has_yt and not has_ig:
         report["status"] = "skipped_missing_youtube_credentials"
-        report["note"] = "Missing YouTube OAuth env vars: " + ", ".join(missing_yt)
+        report["note"] = (
+            "Missing YouTube OAuth env vars: " + ", ".join(missing_yt)
+            + "; missing Instagram env vars: " + ", ".join(missing_ig)
+        )
         write_outputs(args.output_dir, report)
         print(f"Weekly analytics skipped: {report['note']}")
         return 0
 
-    try:
-        access_token = refresh_youtube_access_token(
-            client_id, client_secret, refresh_token, secrets
-        )
-        channel_info, uploads = fetch_channel_and_uploads(
-            access_token, args.max_videos, secrets
-        )
-        uploads_summary = summarize_uploads(uploads, args.days, now=now)
-        report["channel"] = channel_info
-        report["recent_uploads_summary"] = uploads_summary
-        report["recent_uploads"] = uploads
-        report["status"] = "ok"
-    except Exception as exc:
+    platform_errors: list[str] = []
+    if has_yt:
+        try:
+            access_token = refresh_youtube_access_token(
+                client_id, client_secret, refresh_token, secrets
+            )
+            channel_info, uploads = fetch_channel_and_uploads(
+                access_token, args.max_videos, secrets
+            )
+            uploads_summary = summarize_uploads(uploads, args.days, now=now)
+            report["channel"] = channel_info
+            report["recent_uploads_summary"] = uploads_summary
+            report["recent_uploads"] = uploads
+            report["youtube_status"] = "ok"
+        except Exception as exc:
+            safe_err = redact_secrets(exc, secrets)
+            report["youtube_status"] = f"error: {safe_err}"
+            platform_errors.append(f"YouTube: {safe_err}")
+    elif any((client_id, client_secret, refresh_token)):
+        report["youtube_status"] = "skipped_missing_credentials: " + ", ".join(missing_yt)
+
+    if has_ig:
+        try:
+            ig_profile, ig_media = fetch_instagram_profile_and_media(
+                ig_account_id,
+                ig_access_token,
+                args.max_videos,
+                secrets,
+                graph_version=ig_graph_version,
+            )
+            ig_summary = summarize_instagram_media(ig_media, args.days, now=now)
+            report["instagram"] = ig_profile
+            report["instagram_summary"] = ig_summary
+            report["instagram_media"] = ig_media
+            report["instagram_status"] = "ok"
+        except Exception as exc:
+            safe_err = redact_secrets(exc, secrets)
+            report["instagram_status"] = f"error: {safe_err}"
+            platform_errors.append(f"Instagram: {safe_err}")
+    elif any((ig_account_id, ig_access_token)):
+        report["instagram_status"] = "skipped_missing_credentials: " + ", ".join(missing_ig)
+
+    successes = [s for s in (report["youtube_status"], report["instagram_status"]) if s == "ok"]
+    if not successes:
         report["status"] = "error"
-        report["note"] = redact_secrets(exc, secrets)
+        report["note"] = "; ".join(platform_errors) if platform_errors else "No analytics platforms succeeded"
         write_outputs(args.output_dir, report)
         print(f"ERROR: Weekly analytics failed: {report['note']}", file=sys.stderr)
         return 1
 
+    if platform_errors:
+        report["status"] = "partial_ok"
+        report["note"] = "; ".join(platform_errors)
+        print(f"WARNING: Partial analytics failure: {report['note']}", file=sys.stderr)
+    else:
+        report["status"] = "ok"
+
     if gemini_api_key:
         try:
-            gemini_context = {
-                "window_days": args.days,
-                "channel": report["channel"],
-                "recent_uploads_summary": report["recent_uploads_summary"],
-                "top_recent_uploads": report["recent_uploads"][:10],
-            }
+            gemini_context: dict[str, Any] = {"window_days": args.days}
+            if report["channel"] is not None:
+                gemini_context["channel"] = report["channel"]
+                gemini_context["recent_uploads_summary"] = report["recent_uploads_summary"]
+                gemini_context["top_recent_uploads"] = report["recent_uploads"][:10]
+            if report["instagram"] is not None:
+                gemini_context["instagram"] = report["instagram"]
+                gemini_context["instagram_summary"] = report["instagram_summary"]
+                gemini_context["top_recent_instagram_media"] = report["instagram_media"][:10]
             report["gemini_summary"] = generate_gemini_summary(
                 gemini_api_key, args.gemini_model, gemini_context, secrets
             )
@@ -543,9 +852,11 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     write_outputs(args.output_dir, report)
+    yt_title = (report.get("channel") or {}).get("title") or "skipped"
+    ig_user = (report.get("instagram") or {}).get("username") or "skipped"
     print(
-        f"WEEKLY ANALYTICS COMPLETE: channel={report['channel']['title']} "
-        f"uploads={len(report['recent_uploads'])} "
+        f"WEEKLY ANALYTICS COMPLETE: yt={yt_title} ({len(report['recent_uploads'])}) "
+        f"ig={ig_user} ({len(report['instagram_media'])}) "
         f"gemini={report['gemini_status']} telegram={report['telegram_status']}"
     )
     return 0

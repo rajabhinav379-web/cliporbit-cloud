@@ -960,7 +960,7 @@ def main() -> int:
     parser.add_argument("--min-duration", type=float, default=None)
     parser.add_argument("--max-duration", type=float, default=None)
     parser.add_argument("--max-candidates", type=int, default=12)
-    parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "first-press"))
+    parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "santa-cruz"))
     parser.add_argument("--campaign-file", type=Path, default=None)
     parser.add_argument("--gemini-model", default=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
     parser.add_argument("--no-gemini", action="store_true", help="Disable Gemini API and use heuristic scoring only")

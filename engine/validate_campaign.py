@@ -15,7 +15,7 @@ def is_number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 def main():
-    cid = os.getenv("CAMPAIGN_ID", "first-press").strip()
+    cid = os.getenv("CAMPAIGN_ID", "santa-cruz").strip()
     require(bool(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", cid)), "Invalid campaign ID")
     root = Path(__file__).resolve().parents[1]
     path = root / "campaigns" / f"{cid}.yaml"

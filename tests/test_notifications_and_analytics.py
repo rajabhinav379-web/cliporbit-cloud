@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -251,6 +252,159 @@ class WeeklyAnalyticsTests(unittest.TestCase):
             self.assertNotIn("yt-client-secret-val", json_text)
             self.assertNotIn("yt-refresh-secret-val", json_text)
             self.assertNotIn("yt-client-secret-val", stderr.getvalue())
+
+    def test_instagram_only_analytics_succeeds_without_youtube_credentials(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "analytics"
+            env = {
+                "INSTAGRAM_BUSINESS_ACCOUNT_ID": "ig-acct-12345",
+                "INSTAGRAM_ACCESS_TOKEN": "ig-token-secret-xyz",
+            }
+
+            def fake_http_json(url, **kwargs):
+                self.assertEqual(kwargs["headers"]["Authorization"], "Bearer ig-token-secret-xyz")
+                self.assertNotIn("ig-token-secret-xyz", url)
+                if "/ig-acct-12345/media" in url:
+                    return {
+                        "data": [
+                            {
+                                "id": "reel_1",
+                                "caption": "Santa Cruz Magnesium Reel #vitaclips",
+                                "media_type": "VIDEO",
+                                "media_product_type": "REELS",
+                                "permalink": "https://www.instagram.com/reel/ABC/",
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "like_count": 42,
+                                "comments_count": 6,
+                            },
+                            {
+                                "id": "reel_2",
+                                "caption": "Hydration basics",
+                                "media_type": "VIDEO",
+                                "media_product_type": "REELS",
+                                "permalink": "https://www.instagram.com/reel/DEF/",
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "like_count": 10,
+                                "comments_count": 1,
+                            },
+                        ]
+                    }
+                if "/ig-acct-12345?" in url or url.endswith("/ig-acct-12345"):
+                    return {
+                        "id": "ig-acct-12345",
+                        "username": "cliporbit_ig",
+                        "name": "ClipOrbit",
+                        "followers_count": 320,
+                        "follows_count": 12,
+                        "media_count": 14,
+                    }
+                if "/reel_1/insights" in url:
+                    return {
+                        "data": [
+                            {"name": "views", "values": [{"value": 2400}]},
+                            {"name": "reach", "values": [{"value": 1900}]},
+                            {"name": "saved", "values": [{"value": 31}]},
+                            {"name": "shares", "values": [{"value": 15}]},
+                        ]
+                    }
+                if "/reel_2/insights" in url:
+                    raise RuntimeError("Insights unavailable for this media")
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                analytics, "http_json", side_effect=fake_http_json
+            ), redirect_stdout(stdout):
+                rc = analytics.main(["--output-dir", str(out)])
+
+            self.assertEqual(rc, 0)
+            json_text = (out / "weekly-analytics.json").read_text(encoding="utf-8")
+            md_text = (out / "weekly-report.md").read_text(encoding="utf-8")
+            data = json.loads(json_text)
+            self.assertEqual(data["status"], "ok")
+            self.assertEqual(data["youtube_status"], "skipped")
+            self.assertEqual(data["instagram_status"], "ok")
+            self.assertEqual(data["instagram"]["username"], "cliporbit_ig")
+            self.assertEqual(data["instagram_summary"]["window_views"], 2400)
+            self.assertEqual(data["instagram_summary"]["window_reach"], 1900)
+            self.assertEqual(data["instagram_summary"]["window_likes"], 52)
+            self.assertIn("cliporbit_ig", md_text)
+            self.assertNotIn("ig-token-secret-xyz", json_text + md_text + stdout.getvalue())
+
+    def test_youtube_and_instagram_combined_analytics_and_workflow_secrets(self):
+        wf_text = (ROOT / ".github" / "workflows" / "weekly-analytics.yml").read_text(encoding="utf-8")
+        self.assertIn("INSTAGRAM_ACCESS_TOKEN", wf_text)
+        self.assertIn("INSTAGRAM_BUSINESS_ACCOUNT_ID", wf_text)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "analytics"
+            env = {
+                "YOUTUBE_CLIENT_ID": "yt-id",
+                "YOUTUBE_CLIENT_SECRET": "yt-sec",
+                "YOUTUBE_REFRESH_TOKEN": "yt-ref",
+                "INSTAGRAM_BUSINESS_ACCOUNT_ID": "ig-id-999",
+                "INSTAGRAM_ACCESS_TOKEN": "ig-tok-999",
+                "TELEGRAM_BOT_TOKEN": "999:TG_SECRET",
+                "TELEGRAM_CHAT_ID": "-100111",
+            }
+            tg_calls = []
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            def fake_http_json(url, **kwargs):
+                if "oauth2.googleapis.com/token" in url:
+                    return {"access_token": "yt-access"}
+                if "/youtube/v3/channels" in url:
+                    return {
+                        "items": [
+                            {
+                                "id": "UC_1",
+                                "snippet": {"title": "ClipOrbit YT"},
+                                "statistics": {"subscriberCount": "100", "viewCount": "5000", "videoCount": "5"},
+                                "contentDetails": {"relatedPlaylists": {"uploads": "UU_1"}},
+                            }
+                        ]
+                    }
+                if "/youtube/v3/playlistItems" in url:
+                    return {"items": [{"contentDetails": {"videoId": "v1"}}]}
+                if "/youtube/v3/videos" in url:
+                    return {
+                        "items": [
+                            {
+                                "id": "v1",
+                                "snippet": {"title": "YT Short", "publishedAt": now_iso},
+                                "statistics": {"viewCount": "500", "likeCount": "20", "commentCount": "1"},
+                                "contentDetails": {"duration": "PT20S"},
+                                "status": {"privacyStatus": "public"},
+                            }
+                        ]
+                    }
+                if "/ig-id-999/media" in url:
+                    return {"data": [{"id": "m1", "caption": "IG Reel", "timestamp": now_iso, "like_count": 30, "comments_count": 2}]}
+                if "/ig-id-999?" in url:
+                    return {"id": "ig-id-999", "username": "ig_handle", "followers_count": 400, "media_count": 8}
+                if "/m1/insights" in url:
+                    return {"data": [{"name": "views", "values": [{"value": 1200}]}, {"name": "reach", "values": [{"value": 950}]}]}
+                raise AssertionError(url)
+
+            def fake_tg(token, method, fields, **kwargs):
+                tg_calls.append((method, fields))
+                return {"ok": True}
+
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                analytics, "http_json", side_effect=fake_http_json
+            ), patch.object(analytics, "telegram_request", side_effect=fake_tg), redirect_stdout(stdout):
+                rc = analytics.main(["--output-dir", str(out)])
+
+            self.assertEqual(rc, 0)
+            data = json.loads((out / "weekly-analytics.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["youtube_status"], "ok")
+            self.assertEqual(data["instagram_status"], "ok")
+            tg_text = tg_calls[0][1]["text"]
+            self.assertIn("YouTube: ClipOrbit YT", tg_text)
+            self.assertIn("Instagram: @ig_handle", tg_text)
+            self.assertNotIn("ig-tok-999", tg_text)
+            self.assertNotIn("yt-sec", tg_text)
 
 
 if __name__ == "__main__":

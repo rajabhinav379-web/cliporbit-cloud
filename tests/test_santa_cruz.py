@@ -118,23 +118,43 @@ class SantaCruzConfigFileTests(unittest.TestCase):
         self.assertIn("VC10", text)
 
     def test_workflows_default_to_santa_cruz_with_ist_crons(self):
-        for wf_name in ("cliporbit-pipeline.yml", "cliporbit-publish.yml"):
-            wf_text = (ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
-            self.assertIn("default: santa-cruz", wf_text)
-            self.assertIn("|| 'santa-cruz'", wf_text)
-            self.assertIn('cron: "0 14 * * *"', wf_text)
-            self.assertIn('cron: "0 15 * * *"', wf_text)
-            self.assertIn('cron: "30 16 * * *"', wf_text)
+        pipe_text = (ROOT / ".github" / "workflows" / "cliporbit-pipeline.yml").read_text(encoding="utf-8")
+        self.assertIn("default: santa-cruz", pipe_text)
+        self.assertIn("|| 'santa-cruz'", pipe_text)
+        self.assertNotIn("schedule:", pipe_text)
+        self.assertNotIn("cron:", pipe_text)
+
+        pub_text = (ROOT / ".github" / "workflows" / "cliporbit-publish.yml").read_text(encoding="utf-8")
+        self.assertIn("default: santa-cruz", pub_text)
+        self.assertIn("|| 'santa-cruz'", pub_text)
+        self.assertIn('cron: "20 14 * * *"', pub_text)
+        self.assertNotIn('cron: "0 14 * * *"', pub_text)
+        self.assertNotIn('cron: "0 15 * * *"', pub_text)
+        self.assertNotIn('cron: "30 16 * * *"', pub_text)
 
         dl_text = (ROOT / ".github" / "workflows" / "first-press-download.yml").read_text(encoding="utf-8")
         self.assertIn("default: santa-cruz", dl_text)
         self.assertIn("|| 'santa-cruz'", dl_text)
         self.assertIn('cron: "30 13 * * *"', dl_text)
-        self.assertIn('cron: "30 14 * * *"', dl_text)
-        self.assertIn('cron: "0 16 * * *"', dl_text)
+        self.assertNotIn('cron: "30 14 * * *"', dl_text)
+        self.assertNotIn('cron: "0 16 * * *"', dl_text)
+        self.assertNotIn("FIRST_PRESS_DROPBOX_URL", dl_text)
         self.assertIn("SANTA_CRUZ_DROPBOX_URL", dl_text)
         self.assertIn("DROPBOX_FOLDER_URL", dl_text)
         self.assertIn("engine/dropbox_fallback.py", dl_text)
+
+        ci_text = (ROOT / ".github" / "workflows" / "cliporbit-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("CAMPAIGN_ID: santa-cruz", ci_text)
+        self.assertNotIn("first-press", ci_text)
+
+        for legacy_rel in (
+            "campaigns/first-press.yaml",
+            "campaigns/first-press-eligibility.json",
+            "campaigns/first-press-candidates.json",
+            "approvals/first-press.json",
+            "publishing/first-press.json",
+        ):
+            self.assertFalse((ROOT / legacy_rel).exists(), f"Legacy file should be removed: {legacy_rel}")
 
 
 class SantaCruzEnforcementTests(unittest.TestCase):
