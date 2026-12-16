@@ -196,7 +196,15 @@
         "status": "uploaded"
       },
       "completed_at": "2026-12-16T09:13:34.672109+00:00"
+    },
+    "CO-SANTA-CRUZ-006:instagram": {
+      "status": "upload_started",
+      "candidate_id": "CO-SANTA-CRUZ-006",
+      "platform": "instagram",
+      "started_at": "2026-12-16T09:13:36.821879+00:00",
+      "actor": "rajabhinav379-web",
+      "source_run_id": "49737001786"
     }
   },
-  "updated_at": "2026-12-16T09:13:34.672109+00:00"
+  "updated_at": "2026-12-16T09:13:36.821879+00:00"
 }
