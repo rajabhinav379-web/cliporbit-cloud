@@ -168,13 +168,20 @@
       "completed_at": "2026-12-16T09:13:26.687215+00:00"
     },
     "CO-SANTA-CRUZ-007:youtube": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-SANTA-CRUZ-007",
       "platform": "youtube",
       "started_at": "2026-12-16T09:13:27.792714+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "49737001786"
+      "source_run_id": "49737001786",
+      "result": {
+        "video_id": "XGLABT3zKUg",
+        "url": "https://www.youtube.com/watch?v=XGLABT3zKUg",
+        "privacy": "public",
+        "status": "uploaded"
+      },
+      "completed_at": "2026-12-16T09:13:30.453452+00:00"
     }
   },
-  "updated_at": "2026-12-16T09:13:27.792714+00:00"
+  "updated_at": "2026-12-16T09:13:30.453452+00:00"
 }
