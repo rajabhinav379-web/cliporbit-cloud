@@ -213,13 +213,20 @@
       "completed_at": "2026-12-16T09:14:49.487024+00:00"
     },
     "CO-SANTA-CRUZ-007:instagram": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-SANTA-CRUZ-007",
       "platform": "instagram",
       "started_at": "2026-12-16T09:14:50.609378+00:00",
       "actor": "rajabhinav379-web",
-      "source_run_id": "49737001786"
+      "source_run_id": "49737001786",
+      "result": {
+        "media_id": "18160538914479541",
+        "container_id": "18004573367831253",
+        "video_url": "https://github.com/rajabhinav379-web/cliporbit-cloud/releases/download/ig-staging-temp/CO-SANTA-CRUZ-007-ig-reels-57f2e5ce.mp4",
+        "status": "published"
+      },
+      "completed_at": "2026-12-16T09:15:51.931552+00:00"
     }
   },
-  "updated_at": "2026-12-16T09:14:50.609378+00:00"
+  "updated_at": "2026-12-16T09:15:51.931552+00:00"
 }
