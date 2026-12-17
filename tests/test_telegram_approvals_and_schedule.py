@@ -827,6 +827,311 @@ class TelegramInlineAndApprovalSyncTests(unittest.TestCase):
             self.assertEqual(entry["run_id"], "48740495688")
             self.assertTrue(entry["timestamp"])
 
+    def test_plan_pending_uploads_allows_new_run_with_prior_published_candidate_ids_and_blocks_same_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            campaign_path = root / "campaign.yaml"
+            manifest_path = root / "manifest.json"
+            approvals_path = root / "approvals.json"
+            publishing_path = root / "publishing.json"
+
+            campaign_path.write_text("placeholder", encoding="utf-8")
+            cids = ["CO-SANTA-CRUZ-001", "CO-SANTA-CRUZ-003", "CO-SANTA-CRUZ-004", "CO-SANTA-CRUZ-005"]
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "santa-cruz",
+                        "source_run_id": "50127113647",
+                        "clips": [{"candidate_id": c} for c in cids],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            approvals_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "campaign_id": "santa-cruz",
+                        "decisions": {},
+                        "decisions_by_run": {
+                            "48586729176": {
+                                "CO-SANTA-CRUZ-001": {
+                                    "decision": "approved",
+                                    "source_run_id": "48586729176",
+                                    "reviewer": "owner",
+                                    "reviewed_at": "2026-12-10T16:45:00Z",
+                                }
+                            },
+                            "50127113647": {
+                                c: {
+                                    "candidate_id": c,
+                                    "campaign_id": "santa-cruz",
+                                    "run_id": "50127113647",
+                                    "source_run_id": "50127113647",
+                                    "decision": "approved",
+                                    "reviewer": "owner",
+                                    "timestamp": "2026-12-17T20:05:47Z",
+                                }
+                                for c in cids
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            publishing_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "campaign_id": "santa-cruz",
+                        "uploads": {
+                            "CO-SANTA-CRUZ-001:youtube": {"status": "published", "source_run_id": "48586729176"},
+                            "CO-SANTA-CRUZ-003:instagram": {"status": "published", "source_run_id": "48586729176"},
+                            "CO-SANTA-CRUZ-004:youtube": {"status": "published", "source_run_id": "48740495688"},
+                            "CO-SANTA-CRUZ-005:youtube": {"status": "published", "source_run_id": "49075762274"},
+                            "50127113647:CO-SANTA-CRUZ-001:instagram": {
+                                "status": "published",
+                                "source_run_id": "50127113647",
+                            },
+                            "50127113647:CO-SANTA-CRUZ-005:youtube": {
+                                "status": "unknown_manual_review",
+                                "source_run_id": "50127113647",
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            fake_yaml = types.SimpleNamespace(
+                safe_load=lambda _: {
+                    "publishing": {
+                        "destinations": {
+                            "youtube": {"enabled": True},
+                            "instagram": {"enabled": True},
+                            "facebook": {"enabled": False},
+                        }
+                    }
+                }
+            )
+            with patch.dict(sys.modules, {"yaml": fake_yaml}):
+                plan = tg_sync.plan_pending_uploads(
+                    campaign_path=campaign_path,
+                    manifest_path=manifest_path,
+                    approvals_path=approvals_path,
+                    publishing_path=publishing_path,
+                )
+                self.assertEqual(plan["youtube"], ["CO-SANTA-CRUZ-001", "CO-SANTA-CRUZ-003", "CO-SANTA-CRUZ-004"])
+                self.assertEqual(plan["instagram"], ["CO-SANTA-CRUZ-003", "CO-SANTA-CRUZ-004", "CO-SANTA-CRUZ-005"])
+
+                # Same source_run_id as legacy entry remains blocked from re-planning
+                manifest_old = root / "manifest-old.json"
+                manifest_old.write_text(
+                    json.dumps(
+                        {
+                            "campaign_id": "santa-cruz",
+                            "source_run_id": "48586729176",
+                            "clips": [{"candidate_id": "CO-SANTA-CRUZ-001"}],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                old_plan = tg_sync.plan_pending_uploads(
+                    campaign_path=campaign_path,
+                    manifest_path=manifest_old,
+                    approvals_path=approvals_path,
+                    publishing_path=publishing_path,
+                )
+                self.assertNotIn("CO-SANTA-CRUZ-001", old_plan.get("youtube", []))
+                self.assertEqual(old_plan["instagram"], ["CO-SANTA-CRUZ-001"])
+
+    def test_publish_main_live_writes_run_scoped_ledger_and_blocks_duplicate_same_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            campaign_path = root / "campaign.yaml"
+            eligibility_path = root / "eligibility.json"
+            approvals_path = root / "approvals.json"
+            pkg_dir = root / "pkg"
+            (pkg_dir / "videos").mkdir(parents=True)
+            (pkg_dir / "videos" / "CO-SANTA-CRUZ-001.mp4").write_bytes(b"mp4")
+            manifest_path = pkg_dir / "manifest.json"
+            report_path = root / "report.json"
+
+            campaign_data = {
+                "campaign": {"id": "santa-cruz"},
+                "output": {"min_duration_seconds": 15, "max_duration_seconds": 60},
+                "submission": {"method_confirmed": True},
+                "caption": {
+                    "episode_cta_text": "Link in bio.",
+                    "advertising_disclosure_text": "#ad",
+                    "client_tags_required": False,
+                },
+                "publishing": {
+                    "enabled": True,
+                    "destinations": {
+                        "youtube": {"enabled": True, "publisher_channel_id": "UC123"},
+                        "instagram": {"enabled": False},
+                    },
+                },
+            }
+            campaign_path.write_text("placeholder", encoding="utf-8")
+            eligibility_path.write_text(
+                json.dumps(
+                    {
+                        "verified": True,
+                        "tier1_audience_percent": 90,
+                        "engagement_percent": 5,
+                        "visible_likes": True,
+                        "minimum_post_lifetime_days": 30,
+                        "demographics_verified": True,
+                        "creator_country_eligible": True,
+                        "payout_method_verified": True,
+                        "kyc_requirements_reviewed": True,
+                        "source_and_reuse_terms_reviewed": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            approvals_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "campaign_id": "santa-cruz",
+                        "decisions": {},
+                        "decisions_by_run": {
+                            "50127113647": {
+                                "CO-SANTA-CRUZ-001": {
+                                    "candidate_id": "CO-SANTA-CRUZ-001",
+                                    "campaign_id": "santa-cruz",
+                                    "run_id": "50127113647",
+                                    "source_run_id": "50127113647",
+                                    "decision": "approved",
+                                    "reviewer": "owner",
+                                    "timestamp": "2026-12-17T20:05:47Z",
+                                }
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "santa-cruz",
+                        "source_run_id": "50127113647",
+                        "clips": [
+                            {
+                                "candidate_id": "CO-SANTA-CRUZ-001",
+                                "title": "Santa Cruz explains electrolytes",
+                                "hook_idea": "Santa Cruz explains electrolytes",
+                                "transcript_excerpt": "Clean electrolytes help hydration",
+                                "video_path": "videos/CO-SANTA-CRUZ-001.mp4",
+                                "source_video_id": "GayOgc2OYbw",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            ledger_state = {
+                "schema_version": 1,
+                "campaign_id": "santa-cruz",
+                "uploads": {
+                    "CO-SANTA-CRUZ-001:youtube": {
+                        "status": "published",
+                        "candidate_id": "CO-SANTA-CRUZ-001",
+                        "platform": "youtube",
+                        "source_run_id": "48586729176",
+                        "result": {"video_id": "old_vid"},
+                    }
+                },
+            }
+
+            def fake_load_ledger(repo, token, cid):
+                return json.loads(json.dumps(ledger_state)), "sha1", "url"
+
+            def fake_save_ledger(ledger, token, url, sha):
+                ledger_state.clear()
+                ledger_state.update(json.loads(json.dumps(ledger)))
+                return "sha2"
+
+            fake_yaml = types.SimpleNamespace(safe_load=lambda _: campaign_data)
+            env = {
+                "GITHUB_TOKEN": "ghp_tok",
+                "GITHUB_REPOSITORY": "owner/repo",
+                "GITHUB_ACTOR": "owner",
+                "YOUTUBE_CLIENT_ID": "yt_id",
+                "YOUTUBE_CLIENT_SECRET": "yt_sec",
+                "YOUTUBE_REFRESH_TOKEN": "yt_ref",
+            }
+            yt_calls = []
+
+            def fake_upload_yt(video, title, description, campaign):
+                yt_calls.append(title)
+                return {"video_id": "new_vid_50127113647", "status": "uploaded"}
+
+            stdout = io.StringIO()
+            argv = [
+                "publish.py",
+                "--campaign", str(campaign_path),
+                "--eligibility", str(eligibility_path),
+                "--approvals", str(approvals_path),
+                "--package", str(pkg_dir),
+                "--candidate-ids", "CO-SANTA-CRUZ-001",
+                "--source-run-id", "50127113647",
+                "--platforms", "youtube",
+                "--publish-live",
+                "--report", str(report_path),
+            ]
+            with patch.dict(os.environ, env, clear=True), patch.dict(
+                sys.modules, {"yaml": fake_yaml}
+            ), patch.object(
+                publish, "ffprobe", return_value={"width": 1080, "height": 1920, "audio": True, "duration": 24.0}
+            ), patch.object(
+                publish, "load_ledger", side_effect=fake_load_ledger
+            ), patch.object(
+                publish, "save_ledger", side_effect=fake_save_ledger
+            ), patch.object(
+                publish, "upload_youtube", side_effect=fake_upload_yt
+            ), patch.object(sys, "argv", argv), redirect_stdout(stdout):
+                rc1 = publish.main()
+
+            self.assertEqual(rc1, 0)
+            self.assertEqual(len(yt_calls), 1)
+            # Legacy run 48586729176 entry preserved untouched
+            self.assertEqual(ledger_state["uploads"]["CO-SANTA-CRUZ-001:youtube"]["source_run_id"], "48586729176")
+            self.assertEqual(
+                ledger_state["uploads"]["50127113647:CO-SANTA-CRUZ-001:youtube"]["result"]["video_id"],
+                "new_vid_50127113647",
+            )
+            self.assertEqual(
+                ledger_state["uploads_by_run"]["50127113647"]["CO-SANTA-CRUZ-001:youtube"]["status"],
+                "published",
+            )
+
+            # Re-running the exact same source_run_id MUST be blocked
+            stdout2 = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.dict(
+                sys.modules, {"yaml": fake_yaml}
+            ), patch.object(
+                publish, "ffprobe", return_value={"width": 1080, "height": 1920, "audio": True, "duration": 24.0}
+            ), patch.object(
+                publish, "load_ledger", side_effect=fake_load_ledger
+            ), patch.object(
+                publish, "save_ledger", side_effect=fake_save_ledger
+            ), patch.object(
+                publish, "upload_youtube", side_effect=fake_upload_yt
+            ), patch.object(sys, "argv", argv), redirect_stdout(stdout2):
+                rc2 = publish.main()
+
+            self.assertEqual(rc2, 2)
+            self.assertEqual(len(yt_calls), 1)
+            rep2 = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(rep2["status"], "BLOCKED")
+            self.assertTrue(any("50127113647:CO-SANTA-CRUZ-001:youtube" in msg for msg in rep2["issues"]))
+
 
 if __name__ == "__main__":
     unittest.main()

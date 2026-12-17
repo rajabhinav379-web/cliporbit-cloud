@@ -538,6 +538,40 @@ def find_latest_review_package_run_id(repo: str, github_token: str) -> str | Non
     return candidates[0][1]
 
 
+def resolve_upload_entry(
+    ledger: dict[str, Any],
+    candidate_id: str,
+    platform: str,
+    run_id: str,
+) -> tuple[str, dict[str, Any]]:
+    """Resolve upload state scoped by (source_run_id, candidate_id, platform).
+
+    Checks run-scoped keys first (``<run_id>:<candidate_id>:<platform>`` in ``uploads`` and
+    ``uploads_by_run[run_id][<candidate_id>:<platform>]``), then falls back to legacy un-scoped
+    keys (``<candidate_id>:<platform>``) only when the legacy entry matches ``run_id`` or has no
+    recorded ``source_run_id``/``run_id``.
+    """
+    run_key = str(run_id or "").strip()
+    legacy_key = f"{candidate_id}:{platform}"
+    scoped_key = f"{run_key}:{candidate_id}:{platform}" if run_key else legacy_key
+    uploads = ledger.get("uploads") or {}
+
+    if run_key and isinstance(uploads.get(scoped_key), dict) and uploads[scoped_key]:
+        return scoped_key, uploads[scoped_key]
+
+    by_run = ((ledger.get("uploads_by_run") or {}).get(run_key) or {}) if run_key else {}
+    if isinstance(by_run.get(legacy_key), dict) and by_run[legacy_key]:
+        return scoped_key, by_run[legacy_key]
+
+    legacy_entry = uploads.get(legacy_key)
+    if isinstance(legacy_entry, dict) and legacy_entry:
+        entry_run = str(legacy_entry.get("source_run_id") or legacy_entry.get("run_id") or "").strip()
+        if not entry_run or not run_key or entry_run == run_key:
+            return legacy_key, legacy_entry
+
+    return scoped_key, {}
+
+
 def plan_pending_uploads(
     *,
     campaign_path: Path,
@@ -565,7 +599,6 @@ def plan_pending_uploads(
     run_id = str(manifest.get("source_run_id", "")).strip()
     destinations = campaign.get("publishing", {}).get("destinations", {})
     target_platforms = platforms or ["youtube", "instagram"]
-    uploads = ledger.get("uploads") or {}
 
     plan: dict[str, list[str]] = {}
     for plat in target_platforms:
@@ -583,11 +616,12 @@ def plan_pending_uploads(
                 continue
             if not dec.get("reviewer") or not dec_ts:
                 continue
-            state = str((uploads.get(f"{cid}:{plat}") or {}).get("status", "")).strip()
+            upload_key, upload_entry = resolve_upload_entry(ledger, cid, plat, run_id)
+            state = str(upload_entry.get("status", "")).strip()
             if state in {"upload_started", "published", "unknown_manual_review"}:
                 if state in {"upload_started", "unknown_manual_review"}:
                     print(
-                        f"WARNING: Skipping {cid}:{plat} with prior state={state}; manual review needed",
+                        f"WARNING: Skipping {upload_key} with prior state={state}; manual review needed",
                         file=sys.stderr,
                     )
                 continue

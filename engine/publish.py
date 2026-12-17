@@ -794,6 +794,29 @@ def _resolve_approval_entry(approvals: dict[str, Any], candidate_id: str, run_id
     return legacy if isinstance(legacy, dict) else {}
 
 
+def _resolve_upload_entry(
+    ledger: dict[str, Any],
+    candidate_id: str,
+    platform: str,
+    run_id: str,
+) -> tuple[str, dict[str, Any]]:
+    run_key = str(run_id or "").strip()
+    legacy_key = f"{candidate_id}:{platform}"
+    scoped_key = f"{run_key}:{candidate_id}:{platform}" if run_key else legacy_key
+    uploads = ledger.get("uploads") or {}
+    if run_key and isinstance(uploads.get(scoped_key), dict) and uploads[scoped_key]:
+      return scoped_key, uploads[scoped_key]
+    by_run = ((ledger.get("uploads_by_run") or {}).get(run_key) or {}) if run_key else {}
+    if isinstance(by_run.get(legacy_key), dict) and by_run[legacy_key]:
+      return scoped_key, by_run[legacy_key]
+    legacy_entry = uploads.get(legacy_key)
+    if isinstance(legacy_entry, dict) and legacy_entry:
+      entry_run = str(legacy_entry.get("source_run_id") or legacy_entry.get("run_id") or "").strip()
+      if not entry_run or not run_key or entry_run == run_key:
+        return legacy_key, legacy_entry
+    return scoped_key, {}
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--campaign",required=True,type=Path);p.add_argument("--eligibility",required=True,type=Path)
@@ -873,11 +896,13 @@ def main():
       token=os.getenv("GITHUB_TOKEN","");repo=os.getenv("GITHUB_REPOSITORY","");actor=os.getenv("GITHUB_ACTOR","")
       if not token or not repo or not actor:raise ValueError("Live publish requires GitHub token/repository/actor")
       ledger,sha,url=load_ledger(repo,token,cid); entries=ledger.setdefault("uploads",{})
+      run_key=str(a.source_run_id).strip()
+      by_run_uploads=ledger.setdefault("uploads_by_run",{}).setdefault(run_key,{})
       for clip in selected:
         for plat in platforms:
-          key=f"{clip['candidate_id']}:{plat}"
-          if entries.get(key,{}).get("status") in {"upload_started","published","unknown_manual_review"}:
-            issues.append(f"{key} has prior upload state; manual reconciliation required")
+          prior_key, prior_entry=_resolve_upload_entry(ledger, clip["candidate_id"], plat, run_key)
+          if prior_entry.get("status") in {"upload_started","published","unknown_manual_review"}:
+            issues.append(f"{prior_key} has prior upload state; manual reconciliation required")
       if issues:
         report.update({"status":"BLOCKED","blocked":True,"issues":issues})
         if a.notify_telegram:report["telegram_notification"]=notify_publish_report_telegram(report)
@@ -885,9 +910,12 @@ def main():
       for clip in selected:
         title,description=metadata(clip,campaign);video=a.package/clip["video_path"]
         for plat in platforms:
-          key=f"{clip['candidate_id']}:{plat}"; now=datetime.now(timezone.utc).isoformat()
+          legacy_key=f"{clip['candidate_id']}:{plat}"
+          key=f"{run_key}:{clip['candidate_id']}:{plat}" if run_key else legacy_key
+          now=datetime.now(timezone.utc).isoformat()
           entries[key]={"status":"upload_started","candidate_id":clip["candidate_id"],"platform":plat,
-            "started_at":now,"actor":actor,"source_run_id":str(a.source_run_id)}
+            "started_at":now,"actor":actor,"source_run_id":run_key,"run_id":run_key}
+          by_run_uploads[legacy_key]=entries[key]
           ledger["updated_at"]=now;sha=save_ledger(ledger,token,url,sha)
           try:
             if plat=="youtube":
@@ -898,11 +926,13 @@ def main():
               result=upload_instagram(video,title,instagram_caption(clip,campaign),campaign,
                 video_url=clip.get("public_video_url") or clip.get("video_url"))
             now=datetime.now(timezone.utc).isoformat();entries[key].update({"status":"published","result":result,"completed_at":now})
+            by_run_uploads[legacy_key]=entries[key]
             ledger["updated_at"]=now;sha=save_ledger(ledger,token,url,sha)
             report["uploads"].append({"candidate_id":clip["candidate_id"],"platform":plat,**result})
           except Exception as e:
             safe_err=redact_secrets(e,_publish_secrets())[:1000]
             now=datetime.now(timezone.utc).isoformat();entries[key].update({"status":"unknown_manual_review","updated_at":now,"error_type":type(e).__name__,"error":safe_err})
+            by_run_uploads[legacy_key]=entries[key]
             ledger["updated_at"]=now
             try:sha=save_ledger(ledger,token,url,sha)
             except Exception as ledger_error:print("CRITICAL: ledger update failed; inspect platform before retry",type(ledger_error).__name__,file=sys.stderr)
