@@ -84,10 +84,14 @@ def _merge_approval_entries(
     ledger: dict[str, Any],
     campaign_id: str,
     run_id: str,
-    entries: list[dict[str, str]],
+    entries: list[dict[str, Any]],
     now: str,
+    *,
+    processed_callbacks: dict[str, dict[str, Any]] | None = None,
+    last_update_id: int = 0,
+    max_processed_callbacks: int = 500,
 ) -> dict[str, Any]:
-    """Merge run-scoped approval entries into a ledger without clobbering sibling runs."""
+    """Merge run-scoped approval entries and callback idempotency markers into a ledger."""
     existing_campaign = ledger.get("campaign_id")
     if existing_campaign and existing_campaign != campaign_id:
         raise ValueError(f"Approvals ledger campaign mismatch: {existing_campaign} != {campaign_id}")
@@ -103,8 +107,77 @@ def _merge_approval_entries(
         prev = decisions_map.get(cid)
         if not isinstance(prev, dict) or _entry_sort_key(prev) <= _entry_sort_key(entry):
             decisions_map[cid] = entry
+
+    existing_cb = ledger.get("processed_callbacks")
+    cb_map: dict[str, dict[str, Any]] = dict(existing_cb) if isinstance(existing_cb, dict) else {}
+    if processed_callbacks:
+        cb_map.update(processed_callbacks)
+    if len(cb_map) > max_processed_callbacks:
+        sorted_items = sorted(
+            cb_map.items(),
+            key=lambda kv: (
+                str((kv[1] or {}).get("recorded_at", "")),
+                int((kv[1] or {}).get("update_id") or 0),
+            ),
+        )
+        cb_map = dict(sorted_items[-max_processed_callbacks:])
+    if cb_map:
+        ledger["processed_callbacks"] = cb_map
+
+    prev_uid = int(ledger.get("telegram_last_update_id") or 0)
+    if max(prev_uid, last_update_id) > 0:
+        ledger["telegram_last_update_id"] = max(prev_uid, last_update_id)
+
     ledger["updated_at"] = now
     return ledger
+
+
+def _merge_ledgers(
+    local_ledger: dict[str, Any],
+    remote_ledger: dict[str, Any],
+    campaign_id: str,
+) -> dict[str, Any]:
+    """Merge remote approvals into a local ledger cleanly without losing entries."""
+    merged = json.loads(json.dumps(remote_ledger)) if isinstance(remote_ledger, dict) else {}
+    entries_to_merge: list[dict[str, Any]] = []
+    for run_key, bucket in (local_ledger.get("decisions_by_run") or {}).items():
+        if isinstance(bucket, dict):
+            for entry in bucket.values():
+                if isinstance(entry, dict) and entry.get("candidate_id"):
+                    entries_to_merge.append(entry)
+    for entry in (local_ledger.get("decisions") or {}).values():
+        if isinstance(entry, dict) and entry.get("candidate_id"):
+            entries_to_merge.append(entry)
+    now = str(merged.get("updated_at") or local_ledger.get("updated_at") or datetime.now(timezone.utc).isoformat())
+    return _merge_approval_entries(
+        merged,
+        campaign_id,
+        "",
+        entries_to_merge,
+        now,
+        processed_callbacks=local_ledger.get("processed_callbacks") or {},
+        last_update_id=int(local_ledger.get("telegram_last_update_id") or 0),
+    )
+
+
+def _callback_identity(update: dict[str, Any], allowed_chat_id: str) -> dict[str, str]:
+    """Extract normalized (chat_id, message_id, callback_query_id, update_id, key) for a callback update."""
+    cb = update.get("callback_query") or {}
+    msg = cb.get("message") or {}
+    msg_chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
+    from_chat_id = str((cb.get("from") or {}).get("id", "")).strip()
+    cb_chat_id = msg_chat_id or from_chat_id
+    cb_msg_id = str(msg.get("message_id") or "").strip()
+    cb_id = str(cb.get("id") or "").strip()
+    uid = str(update.get("update_id") or "").strip()
+    key = f"{cb_chat_id or allowed_chat_id}:{cb_msg_id or '0'}:{cb_id or uid}"
+    return {
+        "chat_id": cb_chat_id,
+        "message_id": cb_msg_id,
+        "callback_query_id": cb_id,
+        "update_id": uid,
+        "key": key,
+    }
 
 
 def _gh_api(url: str, token: str, method: str = "GET", payload: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -144,7 +217,9 @@ def parse_telegram_update(
     cb = update.get("callback_query")
     if isinstance(cb, dict):
         msg = cb.get("message") or {}
-        chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
+        msg_chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
+        from_chat_id = str((cb.get("from") or {}).get("id", "")).strip()
+        chat_id = msg_chat_id or from_chat_id
         if chat_id != allowed_chat_id:
             return None
         raw_data = str(cb.get("data", "")).strip()
@@ -224,7 +299,9 @@ def parse_telegram_update_for_campaign(
     cb = update.get("callback_query")
     if isinstance(cb, dict):
         msg = cb.get("message") or {}
-        chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
+        msg_chat_id = str((msg.get("chat") or {}).get("id", "")).strip()
+        from_chat_id = str((cb.get("from") or {}).get("id", "")).strip()
+        chat_id = msg_chat_id or from_chat_id
         if chat_id != allowed_chat_id:
             return None
         raw_data = str(cb.get("data", "")).strip()
@@ -286,6 +363,33 @@ def _answer_callback_queries(
                 print(f"WARNING: answerCallbackQuery failed: {err_msg}", file=sys.stderr)
 
 
+def _reconcile_approvals_with_remote(
+    approvals_path: Path,
+    campaign_id: str,
+    github_token: str,
+    github_repo: str,
+    ref: str,
+) -> dict[str, Any]:
+    """Refresh local approvals ledger from remote origin/main when GitHub credentials are present."""
+    if approvals_path.is_file():
+        local_ledger = json.loads(approvals_path.read_text(encoding="utf-8"))
+    else:
+        local_ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
+
+    if github_token and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github_repo):
+        api_url = f"https://api.github.com/repos/{github_repo}/contents/approvals/{campaign_id}.json"
+        try:
+            remote = _gh_api(f"{api_url}?ref={ref}", github_token)
+            if remote and remote.get("content"):
+                remote_ledger = json.loads(base64.b64decode(remote["content"]).decode("utf-8"))
+                reconciled = _merge_ledgers(local_ledger, remote_ledger, campaign_id)
+                _atomic_write_json(approvals_path, reconciled)
+                return reconciled
+        except Exception:
+            pass
+    return local_ledger
+
+
 def sync_approvals(
     *,
     campaign_id: str,
@@ -315,81 +419,226 @@ def sync_approvals(
     if not valid_cids:
         return {"status": "empty_manifest", "recorded": []}
 
-    updates_resp = telegram_request(
-        token,
-        "getUpdates",
-        {"timeout": 0, "limit": 100, "allowed_updates": ["callback_query", "message"]},
-        timeout=30,
-        secrets=secrets,
-    )
-    updates = list(updates_resp.get("result") or [])
-    if not updates:
-        print("No pending Telegram approval updates.")
-        return {"status": "no_updates", "recorded": []}
-
+    all_recorded: list[dict[str, Any]] = []
     valid_run_ids: set[str] | None = None
-    has_other_run_cb = any(
-        isinstance(upd.get("callback_query"), dict)
-        and (lambda parts: len(parts) == 3 and parts[1].strip().isdigit() and parts[1].strip() != run_id)(
-            str((upd.get("callback_query") or {}).get("data", "")).strip().split("|", 2)
-        )
-        for upd in updates
-    )
-    if has_other_run_cb and github_token and github_repo:
-        active_ids = _list_active_review_package_run_ids(github_repo, github_token)
-        if active_ids is not None:
-            valid_run_ids = active_ids | {run_id}
+    poll_offset: int | None = None
+    max_pages = 10
 
-    parsed_decisions: dict[tuple[str, str], dict[str, str]] = {}
-    callback_acks: list[tuple[str, str]] = []
-    max_update_id = 0
-
-    for upd in updates:
-        try:
-            uid = int(upd.get("update_id", 0))
-            if uid > max_update_id:
-                max_update_id = uid
-        except (TypeError, ValueError):
-            pass
-        parsed = parse_telegram_update_for_campaign(
-            upd,
-            chat_id,
-            campaign_id,
-            run_id,
-            valid_cids,
-            valid_run_ids=valid_run_ids,
-        )
-        if not parsed:
-            cb = upd.get("callback_query")
-            if isinstance(cb, dict):
-                cb_chat_id = str(((cb.get("message") or {}).get("chat") or {}).get("id", "")).strip()
-                cb_id = str(cb.get("id", "")).strip()
-                if cb_chat_id == chat_id and cb_id:
-                    parts = str(cb.get("data", "")).strip().split("|", 2)
-                    if len(parts) == 3 and valid_run_ids is not None and parts[1].strip() not in valid_run_ids:
-                        ack_msg = f"Ignored: review package for run {parts[1].strip()} expired or missing"
-                    elif len(parts) == 3:
-                        ack_msg = f"Ignored: {parts[2].strip()} is not a valid candidate for {campaign_id}"
-                    else:
-                        ack_msg = "Ignored: unrecognized or expired approval action"
-                    callback_acks.append((cb_id, ack_msg))
-            continue
-        target_run_id, cid, decision, notes, cb_id = parsed
-        parsed_decisions[(target_run_id, cid)] = {
-            "run_id": target_run_id,
-            "candidate_id": cid,
-            "decision": decision,
-            "notes": notes,
+    for page in range(1, max_pages + 1):
+        poll_fields: dict[str, Any] = {
+            "timeout": 0,
+            "limit": 100,
+            "allowed_updates": ["callback_query", "message"],
         }
-        if cb_id:
-            callback_acks.append((cb_id, f"{cid}: {decision} (run {target_run_id})"))
+        if poll_offset is not None:
+            poll_fields["offset"] = poll_offset
+        updates_resp = telegram_request(
+            token,
+            "getUpdates",
+            poll_fields,
+            timeout=30,
+            secrets=secrets,
+        )
+        raw_updates = list(updates_resp.get("result") or [])
+        if not raw_updates:
+            if page == 1:
+                reconciled = _reconcile_approvals_with_remote(
+                    approvals_path, campaign_id, github_token, github_repo, ref
+                )
+                run_approved = sum(
+                    1
+                    for dec in ((reconciled.get("decisions_by_run") or {}).get(run_id) or {}).values()
+                    if isinstance(dec, dict) and dec.get("decision") == "approved"
+                )
+                print(
+                    f"No pending Telegram approval updates. "
+                    f"(Reconciled ledger has {run_approved} approved clip(s) for run {run_id}.)"
+                )
+                return {"status": "no_updates", "recorded": []}
+            break
 
-    # Acknowledge callback queries immediately before slow disk/GitHub persistence
-    # so Telegram buttons stop spinning and live taps don't hit query-too-old.
-    if callback_acks:
-        _answer_callback_queries(token, callback_acks, secrets)
+        updates = sorted(
+            raw_updates,
+            key=lambda u: int(u.get("update_id") or 0) if str(u.get("update_id") or "").lstrip("-").isdigit() else 0,
+        )
 
-    if not parsed_decisions:
+        if valid_run_ids is None and github_token and github_repo:
+            has_other_run_cb = any(
+                isinstance(upd.get("callback_query"), dict)
+                and (lambda parts: len(parts) == 3 and parts[1].strip().isdigit() and parts[1].strip() != run_id)(
+                    str((upd.get("callback_query") or {}).get("data", "")).strip().split("|", 2)
+                )
+                for upd in updates
+            )
+            if has_other_run_cb:
+                active_ids = _list_active_review_package_run_ids(github_repo, github_token)
+                if active_ids is not None:
+                    valid_run_ids = active_ids | {run_id}
+
+        if approvals_path.is_file():
+            ledger = json.loads(approvals_path.read_text(encoding="utf-8"))
+        else:
+            ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
+        processed_cb_map = ledger.get("processed_callbacks") or {}
+
+        parsed_decisions: dict[tuple[str, str], dict[str, Any]] = {}
+        new_cb_markers: dict[str, dict[str, Any]] = {}
+        callback_acks: list[tuple[str, str]] = []
+        max_update_id = 0
+        now = datetime.now(timezone.utc).isoformat()
+
+        for upd in updates:
+            uid = 0
+            try:
+                uid = int(upd.get("update_id", 0))
+                if uid > max_update_id:
+                    max_update_id = uid
+            except (TypeError, ValueError):
+                pass
+            parsed = parse_telegram_update_for_campaign(
+                upd,
+                chat_id,
+                campaign_id,
+                run_id,
+                valid_cids,
+                valid_run_ids=valid_run_ids,
+            )
+            if not parsed:
+                cb = upd.get("callback_query")
+                if isinstance(cb, dict):
+                    cb_info = _callback_identity(upd, chat_id)
+                    cb_chat_id = cb_info["chat_id"]
+                    cb_id = cb_info["callback_query_id"]
+                    if cb_chat_id == chat_id and cb_id:
+                        parts = str(cb.get("data", "")).strip().split("|", 2)
+                        if len(parts) == 3 and valid_run_ids is not None and parts[1].strip() not in valid_run_ids:
+                            ack_msg = f"Ignored: review package for run {parts[1].strip()} expired or missing"
+                        elif len(parts) == 3:
+                            ack_msg = f"Ignored: {parts[2].strip()} is not a valid candidate for {campaign_id}"
+                        else:
+                            ack_msg = "Ignored: unrecognized or expired approval action"
+                        callback_acks.append((cb_id, ack_msg))
+                continue
+
+            target_run_id, cid, decision, notes, cb_id = parsed
+            cb_info = _callback_identity(upd, chat_id) if isinstance(upd.get("callback_query"), dict) else None
+            if cb_info and cb_info["key"] in processed_cb_map:
+                if cb_id:
+                    callback_acks.append((cb_id, f"Already recorded: {cid} ({decision}, run {target_run_id})"))
+                continue
+
+            item: dict[str, Any] = {
+                "run_id": target_run_id,
+                "candidate_id": cid,
+                "decision": decision,
+                "notes": notes,
+            }
+            if uid:
+                item["update_id"] = uid
+            if cb_info:
+                item["chat_id"] = cb_info["chat_id"]
+                item["message_id"] = cb_info["message_id"]
+                item["callback_query_id"] = cb_info["callback_query_id"]
+                new_cb_markers[cb_info["key"]] = {
+                    "candidate_id": cid,
+                    "run_id": target_run_id,
+                    "decision": decision,
+                    "chat_id": cb_info["chat_id"],
+                    "message_id": cb_info["message_id"],
+                    "callback_query_id": cb_info["callback_query_id"],
+                    "update_id": uid,
+                    "recorded_at": now,
+                }
+            parsed_decisions[(target_run_id, cid)] = item
+            if cb_id:
+                callback_acks.append((cb_id, f"{cid}: {decision} (run {target_run_id})"))
+
+        # Acknowledge callback queries immediately before slow disk/GitHub persistence
+        # so Telegram buttons stop spinning and live taps don't hit query-too-old.
+        if callback_acks:
+            _answer_callback_queries(token, callback_acks, secrets)
+
+        if parsed_decisions:
+            recorded: list[dict[str, Any]] = []
+            for (target_run_id, cid), item in parsed_decisions.items():
+                entry: dict[str, Any] = {
+                    "candidate_id": cid,
+                    "campaign_id": campaign_id,
+                    "run_id": target_run_id,
+                    "source_run_id": target_run_id,
+                    "decision": item["decision"],
+                    "notes": item["notes"],
+                    "reviewer": reviewer,
+                    "timestamp": now,
+                    "reviewed_at": now,
+                }
+                for meta_key in ("chat_id", "message_id", "callback_query_id", "update_id"):
+                    if item.get(meta_key):
+                        entry[meta_key] = item[meta_key]
+                recorded.append(entry)
+
+            _merge_approval_entries(
+                ledger,
+                campaign_id,
+                run_id,
+                recorded,
+                now,
+                processed_callbacks=new_cb_markers,
+                last_update_id=max_update_id,
+            )
+            _atomic_write_json(approvals_path, ledger)
+
+            if github_token and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github_repo):
+                rel_path = f"approvals/{campaign_id}.json"
+                api_url = f"https://api.github.com/repos/{github_repo}/contents/{rel_path}"
+                max_attempts = 5
+                run_summary = ", ".join(dict.fromkeys(r["run_id"] for r in recorded))
+                for attempt in range(1, max_attempts + 1):
+                    remote = _gh_api(f"{api_url}?ref={ref}", github_token)
+                    sha = remote.get("sha") if remote else None
+                    if remote and remote.get("content"):
+                        base_ledger = json.loads(base64.b64decode(remote["content"]).decode("utf-8"))
+                    else:
+                        base_ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
+                    remote_cb = base_ledger.get("processed_callbacks") or {}
+                    pending_for_remote = [
+                        r for r in recorded
+                        if not r.get("callback_query_id")
+                        or f"{r.get('chat_id') or chat_id}:{r.get('message_id') or '0'}:{r['callback_query_id']}" not in remote_cb
+                    ]
+                    if not pending_for_remote and remote and new_cb_markers:
+                        _atomic_write_json(approvals_path, base_ledger)
+                        break
+                    ledger_to_push = _merge_approval_entries(
+                        base_ledger,
+                        campaign_id,
+                        run_id,
+                        pending_for_remote or recorded,
+                        now,
+                        processed_callbacks=new_cb_markers,
+                        last_update_id=max_update_id,
+                    )
+                    body: dict[str, Any] = {
+                        "message": f"Record Telegram review approvals for {campaign_id} (runs: {run_summary})",
+                        "content": base64.b64encode((json.dumps(ledger_to_push, indent=2) + "\n").encode("utf-8")).decode("ascii"),
+                        "branch": ref,
+                    }
+                    if sha:
+                        body["sha"] = sha
+                    try:
+                        _gh_api(api_url, github_token, method="PUT", payload=body)
+                        _atomic_write_json(approvals_path, ledger_to_push)
+                        break
+                    except GitHubAPIError as exc:
+                        if exc.status_code in {409, 422} and attempt < max_attempts:
+                            time.sleep(0.25 * attempt)
+                            continue
+                        raise
+
+            all_recorded.extend(recorded)
+        elif page == 1:
+            _reconcile_approvals_with_remote(approvals_path, campaign_id, github_token, github_repo, ref)
+
         if max_update_id:
             try:
                 telegram_request(
@@ -401,82 +650,22 @@ def sync_approvals(
                 )
             except Exception as exc:
                 print(f"WARNING: Telegram offset ack failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
+
+        if len(raw_updates) < 100:
+            break
+        poll_offset = max_update_id + 1
+
+    if not all_recorded:
         print("No matching Telegram approval decisions for this package.")
         return {"status": "no_matching_decisions", "recorded": []}
 
-    now = datetime.now(timezone.utc).isoformat()
-    if approvals_path.is_file():
-        ledger = json.loads(approvals_path.read_text(encoding="utf-8"))
-    else:
-        ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
-
-    recorded: list[dict[str, str]] = []
-    for (target_run_id, cid), item in parsed_decisions.items():
-        entry = {
-            "candidate_id": cid,
-            "campaign_id": campaign_id,
-            "run_id": target_run_id,
-            "source_run_id": target_run_id,
-            "decision": item["decision"],
-            "notes": item["notes"],
-            "reviewer": reviewer,
-            "timestamp": now,
-            "reviewed_at": now,
-        }
-        recorded.append(entry)
-
-    _merge_approval_entries(ledger, campaign_id, run_id, recorded, now)
-    _atomic_write_json(approvals_path, ledger)
-
-    if github_token and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github_repo):
-        rel_path = f"approvals/{campaign_id}.json"
-        api_url = f"https://api.github.com/repos/{github_repo}/contents/{rel_path}"
-        max_attempts = 5
-        run_summary = ", ".join(dict.fromkeys(r["run_id"] for r in recorded))
-        for attempt in range(1, max_attempts + 1):
-            remote = _gh_api(f"{api_url}?ref={ref}", github_token)
-            sha = remote.get("sha") if remote else None
-            if remote and remote.get("content"):
-                base_ledger = json.loads(base64.b64decode(remote["content"]).decode("utf-8"))
-            else:
-                base_ledger = {"schema_version": 1, "campaign_id": campaign_id, "decisions": {}, "decisions_by_run": {}}
-            ledger_to_push = _merge_approval_entries(base_ledger, campaign_id, run_id, recorded, now)
-            body: dict[str, Any] = {
-                "message": f"Record Telegram review approvals for {campaign_id} (runs: {run_summary})",
-                "content": base64.b64encode((json.dumps(ledger_to_push, indent=2) + "\n").encode("utf-8")).decode("ascii"),
-                "branch": ref,
-            }
-            if sha:
-                body["sha"] = sha
-            try:
-                _gh_api(api_url, github_token, method="PUT", payload=body)
-                _atomic_write_json(approvals_path, ledger_to_push)
-                break
-            except GitHubAPIError as exc:
-                if exc.status_code in {409, 422} and attempt < max_attempts:
-                    time.sleep(0.25 * attempt)
-                    continue
-                raise
-
-    if max_update_id:
-        try:
-            telegram_request(
-                token,
-                "getUpdates",
-                {"offset": max_update_id + 1, "timeout": 0},
-                timeout=15,
-                secrets=secrets,
-            )
-        except Exception as exc:
-            print(f"WARNING: Telegram offset ack failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
-
-    run_ids_summary = ", ".join(dict.fromkeys(r["run_id"] for r in recorded))
+    run_ids_summary = ", ".join(dict.fromkeys(r["run_id"] for r in all_recorded))
     summary_lines = [
         "ClipOrbit Approval Recorded",
         f"Campaign: {campaign_id}",
         f"Run ID: {run_ids_summary}",
     ]
-    for r in recorded:
+    for r in all_recorded:
         summary_lines.append(
             f"- {r['candidate_id']} (run {r['run_id']}): {r['decision']} (at {r['timestamp']})"
         )
@@ -491,9 +680,9 @@ def sync_approvals(
     except Exception as exc:
         print(f"WARNING: Telegram confirmation message failed: {redact_secrets(exc, secrets)}", file=sys.stderr)
 
-    for r in recorded:
+    for r in all_recorded:
         print(f"TELEGRAM APPROVAL RECORDED: {r['candidate_id']} -> {r['decision']} (run {r['run_id']})")
-    return {"status": "recorded", "recorded": recorded}
+    return {"status": "recorded", "recorded": all_recorded}
 
 
 def find_latest_review_package_run_id(repo: str, github_token: str) -> str | None:

@@ -2,7 +2,7 @@
 
 Cloud-first podcast clipping automation with mandatory human review and approval-gated publishing.
 
-Read [docs/AI-HANDOFF.md](docs/AI-HANDOFF.md) before operating or extending this repository.
+Read [docs/AI-HANDOFF.md](docs/AI-HANDOFF.md) before operating or extending this repository. For deterministic 7:00 PM / 7:50 PM IST `workflow_dispatch` scheduling and Telegram approval notes, see [docs/EXTERNAL-SCHEDULER.md](docs/EXTERNAL-SCHEDULER.md).
 
 ## Workflow
 

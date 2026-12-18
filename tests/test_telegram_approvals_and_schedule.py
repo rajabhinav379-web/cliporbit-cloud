@@ -13,6 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import engine.dispatch_workflows as dispatch_wf
 import engine.publish as publish
 import engine.record_approvals as record_approvals
 import engine.send_telegram_review as tg_review
@@ -1131,6 +1132,327 @@ class TelegramInlineAndApprovalSyncTests(unittest.TestCase):
             rep2 = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(rep2["status"], "BLOCKED")
             self.assertTrue(any("50127113647:CO-SANTA-CRUZ-001:youtube" in msg for msg in rep2["issues"]))
+
+    def test_sync_approvals_batch_idempotency_and_no_overwrite_on_replay(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_path = root / "manifest.json"
+            approvals_path = root / "approvals.json"
+            cids = ["CO-SANTA-CRUZ-001", "CO-SANTA-CRUZ-002", "CO-SANTA-CRUZ-003", "CO-SANTA-CRUZ-004"]
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "santa-cruz",
+                        "source_run_id": "50127113647",
+                        "clips": [{"candidate_id": c} for c in cids],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            approvals_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "campaign_id": "santa-cruz",
+                        "decisions": {
+                            "CO-SANTA-CRUZ-001": {
+                                "candidate_id": "CO-SANTA-CRUZ-001",
+                                "campaign_id": "santa-cruz",
+                                "run_id": "50127113647",
+                                "source_run_id": "50127113647",
+                                "decision": "rejected",
+                                "reviewer": "owner",
+                                "timestamp": "2026-12-18T12:00:00Z",
+                            }
+                        },
+                        "decisions_by_run": {
+                            "50127113647": {
+                                "CO-SANTA-CRUZ-001": {
+                                    "candidate_id": "CO-SANTA-CRUZ-001",
+                                    "campaign_id": "santa-cruz",
+                                    "run_id": "50127113647",
+                                    "source_run_id": "50127113647",
+                                    "decision": "rejected",
+                                    "reviewer": "owner",
+                                    "timestamp": "2026-12-18T12:00:00Z",
+                                }
+                            }
+                        },
+                        "processed_callbacks": {
+                            "-100999:101:cb_1": {
+                                "candidate_id": "CO-SANTA-CRUZ-001",
+                                "run_id": "50127113647",
+                                "decision": "approved",
+                                "recorded_at": "2026-12-18T11:55:00Z",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            tg_calls = []
+
+            def fake_tg(token, method, fields, **kwargs):
+                tg_calls.append((method, fields))
+                if method == "getUpdates" and "offset" not in fields:
+                    return {
+                        "ok": True,
+                        "result": [
+                            {
+                                "update_id": 801,
+                                "callback_query": {
+                                    "id": "cb_1",
+                                    "data": "ap|50127113647|CO-SANTA-CRUZ-001",
+                                    "message": {"chat": {"id": -100999}, "message_id": 101},
+                                },
+                            },
+                            {
+                                "update_id": 802,
+                                "callback_query": {
+                                    "id": "cb_2",
+                                    "data": "ap|50127113647|CO-SANTA-CRUZ-002",
+                                    "message": {"chat": {"id": -100999}, "message_id": 102},
+                                },
+                            },
+                            {
+                                "update_id": 803,
+                                "callback_query": {
+                                    "id": "cb_3",
+                                    "data": "ap|50127113647|CO-SANTA-CRUZ-003",
+                                    "message": {"chat": {"id": -100999}, "message_id": 103},
+                                },
+                            },
+                            {
+                                "update_id": 804,
+                                "callback_query": {
+                                    "id": "cb_4",
+                                    "data": "rj|50127113647|CO-SANTA-CRUZ-004",
+                                    "message": {"chat": {"id": -100999}, "message_id": 104},
+                                },
+                            },
+                        ],
+                    }
+                return {"ok": True}
+
+            env = {"TELEGRAM_BOT_TOKEN": "123:TG_TOK", "TELEGRAM_CHAT_ID": "-100999"}
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                tg_sync, "telegram_request", side_effect=fake_tg
+            ), redirect_stdout(stdout):
+                res = tg_sync.sync_approvals(
+                    campaign_id="santa-cruz",
+                    manifest_path=manifest_path,
+                    approvals_path=approvals_path,
+                )
+
+            self.assertEqual(res["status"], "recorded")
+            self.assertEqual([r["candidate_id"] for r in res["recorded"]], ["CO-SANTA-CRUZ-002", "CO-SANTA-CRUZ-003", "CO-SANTA-CRUZ-004"])
+            saved = json.loads(approvals_path.read_text(encoding="utf-8"))
+            # Replayed cb_1 MUST NOT overwrite newer rejected state
+            self.assertEqual(saved["decisions_by_run"]["50127113647"]["CO-SANTA-CRUZ-001"]["decision"], "rejected")
+            self.assertEqual(saved["decisions_by_run"]["50127113647"]["CO-SANTA-CRUZ-002"]["decision"], "approved")
+            self.assertEqual(saved["decisions_by_run"]["50127113647"]["CO-SANTA-CRUZ-003"]["decision"], "approved")
+            self.assertEqual(saved["decisions_by_run"]["50127113647"]["CO-SANTA-CRUZ-004"]["decision"], "rejected")
+            self.assertEqual(saved["telegram_last_update_id"], 804)
+            for key in ("-100999:101:cb_1", "-100999:102:cb_2", "-100999:103:cb_3", "-100999:104:cb_4"):
+                self.assertIn(key, saved["processed_callbacks"])
+            acks = [fields for m, fields in tg_calls if m == "answerCallbackQuery"]
+            self.assertEqual([a["callback_query_id"] for a in acks], ["cb_1", "cb_2", "cb_3", "cb_4"])
+            self.assertIn("Already recorded", acks[0]["text"])
+
+    def test_sync_approvals_paginates_over_100_updates_without_dropping_tail(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            manifest_path = root / "manifest.json"
+            approvals_path = root / "approvals.json"
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "santa-cruz",
+                        "source_run_id": "50127113647",
+                        "clips": [
+                            {"candidate_id": "CO-SANTA-CRUZ-001"},
+                            {"candidate_id": "CO-SANTA-CRUZ-002"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            page1 = [{"update_id": i, "message": {"chat": {"id": -100999}, "text": "hello"}} for i in range(1, 100)]
+            page1.append(
+                {
+                    "update_id": 100,
+                    "callback_query": {
+                        "id": "cb_p1",
+                        "data": "ap|50127113647|CO-SANTA-CRUZ-001",
+                        "message": {"chat": {"id": -100999}, "message_id": 201},
+                    },
+                }
+            )
+            page2 = [
+                {
+                    "update_id": 101,
+                    "callback_query": {
+                        "id": "cb_p2",
+                        "data": "ap|50127113647|CO-SANTA-CRUZ-002",
+                        "message": {"chat": {"id": -100999}, "message_id": 202},
+                    },
+                }
+            ]
+
+            calls = []
+
+            def fake_tg(token, method, fields, **kwargs):
+                calls.append((method, dict(fields)))
+                if method == "getUpdates":
+                    if fields.get("allowed_updates") and "offset" not in fields:
+                        return {"ok": True, "result": page1}
+                    if fields.get("allowed_updates") and fields.get("offset") == 101:
+                        return {"ok": True, "result": page2}
+                    return {"ok": True}
+                return {"ok": True}
+
+            env = {"TELEGRAM_BOT_TOKEN": "123:TG_TOK", "TELEGRAM_CHAT_ID": "-100999"}
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                tg_sync, "telegram_request", side_effect=fake_tg
+            ), redirect_stdout(stdout):
+                res = tg_sync.sync_approvals(
+                    campaign_id="santa-cruz",
+                    manifest_path=manifest_path,
+                    approvals_path=approvals_path,
+                )
+
+            self.assertEqual(res["status"], "recorded")
+            self.assertEqual([r["candidate_id"] for r in res["recorded"]], ["CO-SANTA-CRUZ-001", "CO-SANTA-CRUZ-002"])
+            saved = json.loads(approvals_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["decisions_by_run"]["50127113647"]["CO-SANTA-CRUZ-001"]["decision"], "approved")
+            self.assertEqual(saved["decisions_by_run"]["50127113647"]["CO-SANTA-CRUZ-002"]["decision"], "approved")
+            self.assertEqual(saved["telegram_last_update_id"], 101)
+            msg_calls = [fields["text"] for m, fields in calls if m == "sendMessage"]
+            self.assertEqual(len(msg_calls), 1)
+            self.assertIn("CO-SANTA-CRUZ-001", msg_calls[0])
+            self.assertIn("CO-SANTA-CRUZ-002", msg_calls[0])
+
+    def test_sync_approvals_reconciles_remote_when_telegram_queue_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            campaign_path = root / "campaign.yaml"
+            manifest_path = root / "manifest.json"
+            approvals_path = root / "approvals.json"
+            publishing_path = root / "publishing.json"
+            plan_path = root / "plan.json"
+
+            campaign_path.write_text("placeholder", encoding="utf-8")
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "santa-cruz",
+                        "source_run_id": "50127113647",
+                        "clips": [{"candidate_id": "CO-SANTA-CRUZ-001"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            approvals_path.write_text(
+                json.dumps({"schema_version": 1, "campaign_id": "santa-cruz", "decisions": {}}),
+                encoding="utf-8",
+            )
+            publishing_path.write_text(json.dumps({"schema_version": 1, "uploads": {}}), encoding="utf-8")
+
+            remote_ledger = {
+                "schema_version": 1,
+                "campaign_id": "santa-cruz",
+                "decisions": {},
+                "decisions_by_run": {
+                    "50127113647": {
+                        "CO-SANTA-CRUZ-001": {
+                            "candidate_id": "CO-SANTA-CRUZ-001",
+                            "campaign_id": "santa-cruz",
+                            "run_id": "50127113647",
+                            "source_run_id": "50127113647",
+                            "decision": "approved",
+                            "reviewer": "owner",
+                            "timestamp": "2026-12-18T12:00:00Z",
+                        }
+                    }
+                },
+            }
+
+            def fake_gh_api(url, token, method="GET", payload=None):
+                self.assertEqual(method, "GET")
+                return {
+                    "sha": "sha_remote",
+                    "content": base64.b64encode(json.dumps(remote_ledger).encode("utf-8")).decode("ascii"),
+                }
+
+            fake_yaml = types.SimpleNamespace(
+                safe_load=lambda _: {
+                    "publishing": {
+                        "destinations": {
+                            "youtube": {"enabled": True},
+                            "instagram": {"enabled": True},
+                        }
+                    }
+                }
+            )
+            env = {
+                "TELEGRAM_BOT_TOKEN": "123:TG_TOK",
+                "TELEGRAM_CHAT_ID": "-100999",
+                "GITHUB_TOKEN": "ghp_tok",
+                "GITHUB_REPOSITORY": "owner/repo",
+            }
+            stdout = io.StringIO()
+            argv = [
+                "--campaign", "santa-cruz",
+                "--manifest", str(manifest_path),
+                "--approvals", str(approvals_path),
+                "--campaign-file", str(campaign_path),
+                "--publishing", str(publishing_path),
+                "--plan-output", str(plan_path),
+            ]
+            with patch.dict(os.environ, env, clear=True), patch.dict(
+                sys.modules, {"yaml": fake_yaml}
+            ), patch.object(
+                tg_sync, "telegram_request", return_value={"ok": True, "result": []}
+            ), patch.object(
+                tg_sync, "_gh_api", side_effect=fake_gh_api
+            ), redirect_stdout(stdout):
+                rc = tg_sync.main(argv)
+
+            self.assertEqual(rc, 0)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertEqual(plan, {"youtube": ["CO-SANTA-CRUZ-001"], "instagram": ["CO-SANTA-CRUZ-001"]})
+            self.assertIn("1 approved clip(s) for run 50127113647", stdout.getvalue())
+
+    def test_dispatch_workflows_dry_run_and_redacts_secrets(self):
+        stdout = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), redirect_stdout(stdout):
+            rc = dispatch_wf.main(
+                [
+                    "--workflow", "publish",
+                    "--campaign", "santa-cruz",
+                    "--platforms", "youtube,instagram",
+                    "--publish-live",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        parsed = json.loads(stdout.getvalue())
+        self.assertTrue(parsed["dry_run"])
+        self.assertTrue(parsed["url"].endswith("/workflows/cliporbit-publish.yml/dispatches"))
+        self.assertEqual(parsed["payload"]["inputs"]["publish_live"], "true")
+
+        # Secret redaction check on failure
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_SUPER_SECRET"}, clear=True), patch.object(
+            dispatch_wf, "dispatch_workflow", side_effect=RuntimeError("Boom ghp_SUPER_SECRET")
+        ), patch("sys.stderr", stderr):
+            rc2 = dispatch_wf.main(["--workflow", "download", "--campaign", "santa-cruz"])
+        self.assertEqual(rc2, 1)
+        self.assertNotIn("ghp_SUPER_SECRET", stderr.getvalue())
 
 
 if __name__ == "__main__":
