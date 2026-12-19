@@ -241,7 +241,29 @@
         "status": "published"
       },
       "completed_at": "2026-12-16T09:16:45.487450+00:00"
+    },
+    "50493311832:CO-SANTA-CRUZ-001:youtube": {
+      "status": "upload_started",
+      "candidate_id": "CO-SANTA-CRUZ-001",
+      "platform": "youtube",
+      "started_at": "2026-12-19T14:23:54.885195+00:00",
+      "actor": "rajabhinav379-web",
+      "source_run_id": "50493311832",
+      "run_id": "50493311832"
     }
   },
-  "updated_at": "2026-12-16T09:16:45.487450+00:00"
+  "updated_at": "2026-12-19T14:23:54.885195+00:00",
+  "uploads_by_run": {
+    "50493311832": {
+      "CO-SANTA-CRUZ-001:youtube": {
+        "status": "upload_started",
+        "candidate_id": "CO-SANTA-CRUZ-001",
+        "platform": "youtube",
+        "started_at": "2026-12-19T14:23:54.885195+00:00",
+        "actor": "rajabhinav379-web",
+        "source_run_id": "50493311832",
+        "run_id": "50493311832"
+      }
+    }
+  }
 }
