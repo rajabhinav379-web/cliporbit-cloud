@@ -243,26 +243,40 @@
       "completed_at": "2026-12-16T09:16:45.487450+00:00"
     },
     "50493311832:CO-SANTA-CRUZ-001:youtube": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-SANTA-CRUZ-001",
       "platform": "youtube",
       "started_at": "2026-12-19T14:23:54.885195+00:00",
       "actor": "rajabhinav379-web",
       "source_run_id": "50493311832",
-      "run_id": "50493311832"
+      "run_id": "50493311832",
+      "result": {
+        "video_id": "yjlHlLs9iQs",
+        "url": "https://www.youtube.com/watch?v=yjlHlLs9iQs",
+        "privacy": "public",
+        "status": "uploaded"
+      },
+      "completed_at": "2026-12-19T14:23:58.289768+00:00"
     }
   },
-  "updated_at": "2026-12-19T14:23:54.885195+00:00",
+  "updated_at": "2026-12-19T14:23:58.289768+00:00",
   "uploads_by_run": {
     "50493311832": {
       "CO-SANTA-CRUZ-001:youtube": {
-        "status": "upload_started",
+        "status": "published",
         "candidate_id": "CO-SANTA-CRUZ-001",
         "platform": "youtube",
         "started_at": "2026-12-19T14:23:54.885195+00:00",
         "actor": "rajabhinav379-web",
         "source_run_id": "50493311832",
-        "run_id": "50493311832"
+        "run_id": "50493311832",
+        "result": {
+          "video_id": "yjlHlLs9iQs",
+          "url": "https://www.youtube.com/watch?v=yjlHlLs9iQs",
+          "privacy": "public",
+          "status": "uploaded"
+        },
+        "completed_at": "2026-12-19T14:23:58.289768+00:00"
       }
     }
   }
