@@ -277,7 +277,7 @@ def _campaign_duration_bounds(campaign_id):
 def main():
     p=argparse.ArgumentParser()
     for arg in ("video","transcript","candidates","output-dir"): p.add_argument("--"+arg,required=True,type=Path)
-    p.add_argument("--campaign-id",default=os.getenv("CAMPAIGN_ID","santa-cruz")); p.add_argument("--width",type=int,default=1080)
+    p.add_argument("--campaign-id",default=os.getenv("CAMPAIGN_ID","tony-rx")); p.add_argument("--width",type=int,default=1080)
     p.add_argument("--height",type=int,default=1920); p.add_argument("--fps",type=int,default=30); p.add_argument("--max-candidates",type=int,default=12)
     p.add_argument("--min-duration",type=float,default=None); p.add_argument("--max-duration",type=float,default=None)
     a=p.parse_args()

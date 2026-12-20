@@ -96,7 +96,10 @@ TOPIC_TERMS: dict[str, dict[str, float]] = {
         "wellness": 3.2, "health": 2.5,
         "diet": 2.5, "fasting": 3.5,
         "blood sugar": 4.0, "insulin": 3.8,
-        "paleo": 3.5, "santa cruz": 4.0,
+        "paleo": 3.5, "tony rx": 4.5, "tonyrx": 4.5,
+        "telehealth": 4.2, "prescription": 4.0,
+        "preparedness": 4.0, "emergency kit": 4.5,
+        "travel kit": 4.2, "clinician": 3.8,
     },
 }
 
@@ -115,7 +118,9 @@ STRONG_EVIDENCE = {
     "electrolytes", "electrolyte", "hydration", "magnesium", "creatine",
     "supplement", "supplements", "nutrition", "ingredients", "inflammation",
     "metabolism", "seed oils", "gut health", "minerals", "vitamins",
-    "blood sugar", "insulin", "fasting", "paleo", "santa cruz",
+    "blood sugar", "insulin", "fasting", "paleo",
+    "tony rx", "tonyrx", "telehealth", "prescription",
+    "preparedness", "emergency kit", "travel kit", "clinician",
 }
 
 LESSON_CUES = [
@@ -368,10 +373,15 @@ def load_campaign_rules(campaign_id: str, campaign_file: Path | None = None) -> 
     max_dur = out.get("max_duration_seconds")
     if max_dur is None:
         max_dur = out.get("maximum_duration_seconds")
+    cap = cfg.get("caption") or {}
     return {
         "blocked_keywords": [str(k).strip() for k in (content.get("blocked_keywords") or []) if str(k).strip()],
         "hook_templates": [str(h).strip() for h in (content.get("hook_templates") or []) if str(h).strip()],
         "english_only": bool(content.get("english_only", False)),
+        "compliance_note": str(content.get("compliance_note") or cap.get("compliance_note") or "").strip(),
+        "products": [str(p).strip() for p in (content.get("products") or []) if str(p).strip()],
+        "cta": str(cap.get("cta") or cap.get("episode_cta_text") or "").strip(),
+        "hashtags": [str(h).strip() for h in (cap.get("hashtags") or cap.get("required_hashtags") or []) if str(h).strip()],
         "min_duration": float(min_dur) if min_dur is not None else None,
         "max_duration": float(max_dur) if max_dur is not None else None,
     }
@@ -595,7 +605,19 @@ def build_gemini_prompt(
         lines.append(line)
         total_chars += len(line) + 1
 
-    if hook_templates or campaign_id == "santa-cruz":
+    if campaign_id == "tony-rx":
+        focus_instructions = (
+            "for Tony Rx (https://www.tonyrx.com/), portable personalized prescription preparedness kits.\n"
+            "Focus on clips that deliver punchy, engaging telehealth, travel/emergency preparedness, or health insights.\n"
+            "Product catalog context: Tony Passport ($289.95), Cold, Flu & COVID Kit ($289.95), "
+            "Back to College Kit ($289.95), UTI Kit ($99.95), Cruise Kit ($99.95), Dental Kit ($99.95).\n"
+            "CTA context: Explore prescription preparedness kits at tonyrx.com.\n"
+            "Target hashtags: #tonyrx #travelpreparedness #emergencykit #telehealth #health #shorts #reels.\n"
+            "COMPLIANCE RULE: Prescription requires a medical evaluation and clinician approval. "
+            "Do not make guaranteed medical outcome claims.\n"
+            "Avoid clickbait, profanity, overlapping clips, or any legacy non-Tony-Rx brand references.\n"
+        )
+    elif hook_templates:
         focus_instructions = (
             "that deliver punchy, engaging, educational insights, explanations, tips, "
             "or clear takeaways fit for short-form vertical clips.\n"
@@ -960,7 +982,7 @@ def main() -> int:
     parser.add_argument("--min-duration", type=float, default=None)
     parser.add_argument("--max-duration", type=float, default=None)
     parser.add_argument("--max-candidates", type=int, default=12)
-    parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "santa-cruz"))
+    parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "tony-rx"))
     parser.add_argument("--campaign-file", type=Path, default=None)
     parser.add_argument("--gemini-model", default=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
     parser.add_argument("--no-gemini", action="store_true", help="Disable Gemini API and use heuristic scoring only")

@@ -166,15 +166,19 @@ def process_downloaded_payload(downloaded: Path, output_path: Path) -> str:
 
 
 def run_fallback(output_path: Path, raw_url: str | None = None) -> str:
-    """Download from SANTA_CRUZ_DROPBOX_URL or DROPBOX_FOLDER_URL into `output_path`."""
+    """Download from TONY_RX_DROPBOX_URL, SANTA_CRUZ_DROPBOX_URL, or DROPBOX_FOLDER_URL into `output_path`."""
     resolved = (
         raw_url
         if raw_url is not None
-        else (os.getenv("SANTA_CRUZ_DROPBOX_URL", "").strip() or os.getenv("DROPBOX_FOLDER_URL", "").strip())
+        else (
+            os.getenv("TONY_RX_DROPBOX_URL", "").strip()
+            or os.getenv("SANTA_CRUZ_DROPBOX_URL", "").strip()
+            or os.getenv("DROPBOX_FOLDER_URL", "").strip()
+        )
     )
     if not resolved:
         raise RuntimeError(
-            "YouTube download failed and neither SANTA_CRUZ_DROPBOX_URL nor DROPBOX_FOLDER_URL is set"
+            "YouTube download failed and neither TONY_RX_DROPBOX_URL, SANTA_CRUZ_DROPBOX_URL, nor DROPBOX_FOLDER_URL is set"
         )
     dl_url = normalize_dropbox_dl_url(resolved)
     secrets = [resolved, dl_url]
@@ -203,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     raw_urls = [
+        os.getenv("TONY_RX_DROPBOX_URL", "").strip(),
         os.getenv("SANTA_CRUZ_DROPBOX_URL", "").strip(),
         os.getenv("DROPBOX_FOLDER_URL", "").strip(),
     ]

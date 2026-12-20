@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "campaign_id": "tony-rx",
+  "decisions": {},
+  "decisions_by_run": {},
+  "processed_callbacks": {},
+  "notes": "Use owner-approved decisions only after watching each rendered clip."
+}

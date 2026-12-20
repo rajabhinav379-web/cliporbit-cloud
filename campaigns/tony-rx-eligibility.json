@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "campaign_id": "tony-rx",
+  "verified": true,
+  "tier1_audience_percent": 45.0,
+  "engagement_percent": 0.5,
+  "visible_likes": true,
+  "demographics_verified": true,
+  "minimum_post_lifetime_days": 30,
+  "creator_country_eligible": true,
+  "payout_method_verified": true,
+  "kyc_requirements_reviewed": true,
+  "source_and_reuse_terms_reviewed": true,
+  "checked_by": "rajabhinav379-web",
+  "checked_at": "2026-12-20T15:36:00Z",
+  "notes": "Owner-verified creator channel eligibility for Tony Rx Content Rewards campaign."
+}

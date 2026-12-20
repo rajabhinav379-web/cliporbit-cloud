@@ -8,7 +8,7 @@ on:
       campaign_id:
         description: Campaign configuration ID
         required: true
-        default: santa-cruz
+        default: tony-rx
         type: string
       episode_filename:
         description: Dropbox filename or approved YouTube source URL (leave default on YouTube campaigns)
@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      CAMPAIGN_ID: ${{ inputs.campaign_id || 'santa-cruz' }}
+      CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
       EPISODE_FILENAME: ${{ inputs.episode_filename || 'source-episode.mp4' }}
       MAX_CANDIDATES: ${{ inputs.max_candidates || 12 }}
 
@@ -130,6 +130,7 @@ jobs:
       - name: Download authorized YouTube campaign footage
         if: env.SOURCE_PROVIDER == 'youtube'
         env:
+          TONY_RX_DROPBOX_URL: ${{ secrets.TONY_RX_DROPBOX_URL }}
           SANTA_CRUZ_DROPBOX_URL: ${{ secrets.SANTA_CRUZ_DROPBOX_URL }}
           DROPBOX_FOLDER_URL: ${{ secrets.DROPBOX_FOLDER_URL }}
         shell: bash

@@ -75,10 +75,83 @@ def ffprobe(path):
     a=next((x for x in d.get("streams",[]) if x.get("codec_type")=="audio"),None)
     return {"duration":float(d.get("format",{}).get("duration",0) or 0),"width":int(v.get("width",0) or 0),"height":int(v.get("height",0) or 0),"audio":bool(a)}
 
+TONY_RX_PROFILE: dict[str, Any] = {
+    "brand_name": "Tony Rx",
+    "website": "https://www.tonyrx.com/",
+    "cta": "Explore prescription preparedness kits at tonyrx.com",
+    "bio_text": (
+        "Don’t wait to get sick — portable prescription preparedness kits "
+        "personalized by a licensed clinician. Check tonyrx.com"
+    ),
+    "caption_template": (
+        "Don’t wait to get sick—get personalized prescription travel & emergency kits "
+        "before you need them. Explore Tony Rx at tonyrx.com. "
+        "#tonyrx #travelpreparedness #emergencykit #telehealth #health #shorts #reels"
+    ),
+    "hashtags": [
+        "#tonyrx",
+        "#travelpreparedness",
+        "#emergencykit",
+        "#telehealth",
+        "#health",
+        "#shorts",
+        "#reels",
+    ],
+    "compliance_note": (
+        "Prescription requires a medical evaluation and clinician approval. "
+        "Do not make guaranteed medical outcome claims."
+    ),
+    "disclosure_text": "Prescription requires a medical evaluation and clinician approval. #ad",
+}
+
+_LEGACY_SANTA_CRUZ_PATTERNS = (
+    re.compile(r"(?i)(?:https?://)?(?:www\.)?santacruzpaleo\.com(?:/\S*)?"),
+    re.compile(r"(?i)@santacruzmedicinals+\b"),
+    re.compile(r"(?i)#santacruz(?:medicinals)?\b"),
+    re.compile(r"(?i)#vitaclips\b"),
+    re.compile(r"(?i)\bVC10\b"),
+)
+
+
+def _strip_legacy_santa_cruz_branding(text: str) -> str:
+    out = str(text or "")
+    for pat in _LEGACY_SANTA_CRUZ_PATTERNS:
+        out = pat.sub("", out)
+    cleaned_lines = []
+    for line in out.splitlines():
+        compact = re.sub(r"[ \t]{2,}", " ", line).strip()
+        compact = re.sub(r"\s+([,.;!?])", r"\1", compact).strip()
+        if compact:
+            cleaned_lines.append(compact)
+    return "\n\n".join(cleaned_lines)
+
+
+def _campaign_caption_defaults(campaign: dict[str, Any]) -> dict[str, Any]:
+    cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
+    cap = dict(campaign.get("caption") or {})
+    if cid != "tony-rx":
+        return cap
+    merged = dict(cap)
+    merged.setdefault("cta", TONY_RX_PROFILE["cta"])
+    merged.setdefault("episode_cta_text", TONY_RX_PROFILE["cta"])
+    merged.setdefault("website", TONY_RX_PROFILE["website"])
+    merged.setdefault("caption_template", TONY_RX_PROFILE["caption_template"])
+    merged.setdefault("compliance_note", TONY_RX_PROFILE["compliance_note"])
+    merged.setdefault("advertising_disclosure_text", TONY_RX_PROFILE["disclosure_text"])
+    if not merged.get("required_hashtags"):
+        merged["required_hashtags"] = list(TONY_RX_PROFILE["hashtags"])
+    if not merged.get("hashtags"):
+        merged["hashtags"] = list(TONY_RX_PROFILE["hashtags"])
+    return merged
+
+
 def sanitize_caption(text: str, campaign: dict[str, Any]) -> str:
     """Strip URLs, blocked domains, and promo codes when campaign restricts them to bio."""
-    cap = campaign.get("caption", {})
+    cap = _campaign_caption_defaults(campaign)
+    cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
     out = str(text or "")
+    if cid == "tony-rx":
+        out = _strip_legacy_santa_cruz_branding(out)
     strip_urls = bool(cap.get("strip_urls") or cap.get("links_and_codes_in_bio_only"))
     blocked_domains = [str(d).strip() for d in (cap.get("blocked_domains") or []) if str(d).strip()]
     blocked_codes = [str(c).strip() for c in (cap.get("blocked_promo_codes") or []) if str(c).strip()]
@@ -120,7 +193,7 @@ def sanitize_caption(text: str, campaign: dict[str, Any]) -> str:
 
 def enforce_required_hashtags(text: str, campaign: dict[str, Any], *, max_len: int = 4900) -> str:
     """Ensure all campaign-mandated hashtags are present in the final caption."""
-    cap = campaign.get("caption", {})
+    cap = _campaign_caption_defaults(campaign)
     required = []
     for raw in cap.get("required_hashtags") or []:
         tag = str(raw).strip()
@@ -165,14 +238,21 @@ def _find_blocked_keyword(text: str, campaign: dict[str, Any]) -> str | None:
 
 
 def metadata(clip,campaign):
-    cap=campaign.get("caption",{})
+    cap=_campaign_caption_defaults(campaign)
+    cid=str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
     raw_title=re.sub(r"\s+"," ",str(clip.get("hook_idea") or clip.get("title") or clip["candidate_id"])).strip()
     title=sanitize_caption(raw_title,campaign).replace("\n"," ").strip()[:95]
     excerpt=str(clip.get("transcript_excerpt","")).strip()
     if cap.get("style")=="short_punchy" and len(excerpt)>220:
         excerpt=excerpt[:217].rstrip()+"..."
-    pieces=[excerpt,str(cap.get("episode_cta_text","")).strip(),
-      str(cap.get("advertising_disclosure_text","")).strip()," ".join(map(str,cap.get("required_client_tags",[])))]
+    if cid=="tony-rx":
+        lead=excerpt or str(cap.get("caption_template","")).strip()
+        cta=str(cap.get("episode_cta_text") or cap.get("cta") or "").strip()
+        disclosure=str(cap.get("advertising_disclosure_text") or cap.get("compliance_note") or "").strip()
+        pieces=[lead,cta,disclosure," ".join(map(str,cap.get("required_client_tags",[])))]
+    else:
+        pieces=[excerpt,str(cap.get("episode_cta_text","")).strip(),
+          str(cap.get("advertising_disclosure_text","")).strip()," ".join(map(str,cap.get("required_client_tags",[])))]
     body=sanitize_caption("\n\n".join(x for x in pieces if x),campaign)
     return title,enforce_required_hashtags(body,campaign,max_len=4900)
 
@@ -480,38 +560,44 @@ def upload_github_release_asset(
 
 def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
     """Build an Instagram Reels caption with tags, disclosure, and mandatory hashtags."""
-    cap = campaign.get("caption", {})
+    cap = _campaign_caption_defaults(campaign)
+    cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
     tags = " ".join(str(x).strip() for x in (cap.get("required_client_tags") or []) if str(x).strip())
     hashtags: list[str] = []
-    for req_tag in cap.get("required_hashtags") or []:
+    for req_tag in (cap.get("required_hashtags") or cap.get("hashtags") or []):
         t = str(req_tag).strip()
         if t and not t.startswith("#"):
             t = f"#{t}"
         if t and t.lower() not in {h.lower() for h in hashtags}:
             hashtags.append(t)
 
-    raw_topics = list(clip.get("topic_tags") or [])
-    if clip.get("primary_topic") and clip["primary_topic"] not in raw_topics:
-        raw_topics.insert(0, clip["primary_topic"])
-    for topic in raw_topics:
-        slug = re.sub(r"[^A-Za-z0-9]+", "", str(topic).title())
-        if slug and f"#{slug}".lower() not in {h.lower() for h in hashtags}:
-            hashtags.append(f"#{slug}")
-    for default_tag in ("#Reels", "#Podcast", "#Business"):
-        if default_tag.lower() not in {h.lower() for h in hashtags}:
-            hashtags.append(default_tag)
+    if cid != "tony-rx":
+        raw_topics = list(clip.get("topic_tags") or [])
+        if clip.get("primary_topic") and clip["primary_topic"] not in raw_topics:
+            raw_topics.insert(0, clip["primary_topic"])
+        for topic in raw_topics:
+            slug = re.sub(r"[^A-Za-z0-9]+", "", str(topic).title())
+            if slug and f"#{slug}".lower() not in {h.lower() for h in hashtags}:
+                hashtags.append(f"#{slug}")
+        for default_tag in ("#Reels", "#Shorts", "#Health"):
+            if default_tag.lower() not in {h.lower() for h in hashtags}:
+                hashtags.append(default_tag)
 
     excerpt = str(clip.get("transcript_excerpt") or "").strip()
     if cap.get("style") == "short_punchy" and len(excerpt) > 220:
         excerpt = excerpt[:217].rstrip() + "..."
 
+    hook = str(clip.get("hook_idea") or clip.get("title") or "").strip()
+    if cid == "tony-rx" and not excerpt:
+        excerpt = str(cap.get("caption_template") or "").strip()
+
     pieces = [
-        str(clip.get("hook_idea") or clip.get("title") or "").strip(),
+        hook,
         excerpt,
-        str(cap.get("episode_cta_text") or "").strip(),
-        str(cap.get("advertising_disclosure_text") or "").strip(),
+        str(cap.get("episode_cta_text") or cap.get("cta") or "").strip(),
+        str(cap.get("advertising_disclosure_text") or cap.get("compliance_note") or "").strip(),
         tags,
-        " ".join(hashtags[:6]),
+        " ".join(hashtags[:10]),
     ]
     cleaned = sanitize_caption("\n\n".join(x for x in pieces if x), campaign)
     return enforce_required_hashtags(cleaned, campaign, max_len=2200)

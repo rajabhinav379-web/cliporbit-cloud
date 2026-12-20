@@ -40,7 +40,7 @@ jobs:
       - name: Run unit and synthetic media integration tests
         run: python -m unittest discover -s tests -v
 
-      - name: Validate Santa Cruz campaign configuration
+      - name: Validate Tony Rx campaign configuration
         env:
-          CAMPAIGN_ID: santa-cruz
+          CAMPAIGN_ID: tony-rx
         run: python engine/validate_campaign.py

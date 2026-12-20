@@ -117,34 +117,35 @@ class SantaCruzConfigFileTests(unittest.TestCase):
         self.assertIn("santacruzpaleo.com", text)
         self.assertIn("VC10", text)
 
-    def test_workflows_default_to_santa_cruz_with_ist_crons(self):
+    def test_workflows_default_to_tony_rx_with_ist_crons(self):
         pipe_text = (ROOT / ".github" / "workflows" / "cliporbit-pipeline.yml").read_text(encoding="utf-8")
-        self.assertIn("default: santa-cruz", pipe_text)
-        self.assertIn("|| 'santa-cruz'", pipe_text)
+        self.assertIn("default: tony-rx", pipe_text)
+        self.assertIn("|| 'tony-rx'", pipe_text)
         self.assertNotIn("schedule:", pipe_text)
         self.assertNotIn("cron:", pipe_text)
 
         pub_text = (ROOT / ".github" / "workflows" / "cliporbit-publish.yml").read_text(encoding="utf-8")
-        self.assertIn("default: santa-cruz", pub_text)
-        self.assertIn("|| 'santa-cruz'", pub_text)
+        self.assertIn("default: tony-rx", pub_text)
+        self.assertIn("|| 'tony-rx'", pub_text)
         self.assertIn('cron: "20 14 * * *"', pub_text)
         self.assertNotIn('cron: "0 14 * * *"', pub_text)
         self.assertNotIn('cron: "0 15 * * *"', pub_text)
         self.assertNotIn('cron: "30 16 * * *"', pub_text)
 
         dl_text = (ROOT / ".github" / "workflows" / "first-press-download.yml").read_text(encoding="utf-8")
-        self.assertIn("default: santa-cruz", dl_text)
-        self.assertIn("|| 'santa-cruz'", dl_text)
+        self.assertIn("default: tony-rx", dl_text)
+        self.assertIn("|| 'tony-rx'", dl_text)
         self.assertIn('cron: "30 13 * * *"', dl_text)
         self.assertNotIn('cron: "30 14 * * *"', dl_text)
         self.assertNotIn('cron: "0 16 * * *"', dl_text)
         self.assertNotIn("FIRST_PRESS_DROPBOX_URL", dl_text)
+        self.assertIn("TONY_RX_DROPBOX_URL", dl_text)
         self.assertIn("SANTA_CRUZ_DROPBOX_URL", dl_text)
         self.assertIn("DROPBOX_FOLDER_URL", dl_text)
         self.assertIn("engine/dropbox_fallback.py", dl_text)
 
         ci_text = (ROOT / ".github" / "workflows" / "cliporbit-ci.yml").read_text(encoding="utf-8")
-        self.assertIn("CAMPAIGN_ID: santa-cruz", ci_text)
+        self.assertIn("CAMPAIGN_ID: tony-rx", ci_text)
         self.assertNotIn("first-press", ci_text)
 
         for legacy_rel in (

@@ -8,7 +8,7 @@ on:
       campaign_id:
         description: Campaign ID
         required: true
-        default: santa-cruz
+        default: tony-rx
         type: string
       source_run_id:
         description: Processing workflow run ID (leave blank to auto-select latest completed package)
@@ -36,7 +36,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: cliporbit-publish-${{ inputs.campaign_id || 'santa-cruz' }}
+  group: cliporbit-publish-${{ inputs.campaign_id || 'tony-rx' }}
   cancel-in-progress: false
 
 jobs:
@@ -112,13 +112,13 @@ jobs:
       - name: Validate campaign
         if: steps.resolve.outputs.has_package == 'true'
         env:
-          CAMPAIGN_ID: ${{ inputs.campaign_id || 'santa-cruz' }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
         run: python engine/validate_campaign.py
 
       - name: Sync Telegram approvals and build publish plan
         if: steps.resolve.outputs.has_package == 'true'
         env:
-          CAMPAIGN_ID: ${{ inputs.campaign_id || 'santa-cruz' }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
           PLATFORMS: ${{ inputs.platforms || 'youtube,instagram' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -141,7 +141,7 @@ jobs:
         if: steps.resolve.outputs.has_package == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
-          CAMPAIGN_ID: ${{ inputs.campaign_id || 'santa-cruz' }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
           SOURCE_RUN_ID: ${{ steps.resolve.outputs.source_run_id }}
           CANDIDATE_IDS: ${{ inputs.candidate_ids || '' }}
           PLATFORMS: ${{ inputs.platforms || 'youtube,instagram' }}
