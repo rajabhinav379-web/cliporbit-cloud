@@ -387,16 +387,23 @@
       "completed_at": "2026-12-20T14:56:23.754859+00:00"
     },
     "50631499402:CO-SANTA-CRUZ-003:instagram": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-SANTA-CRUZ-003",
       "platform": "instagram",
       "started_at": "2026-12-20T14:56:24.926609+00:00",
       "actor": "rajabhinav379-web",
       "source_run_id": "50631499402",
-      "run_id": "50631499402"
+      "run_id": "50631499402",
+      "result": {
+        "media_id": "18126146306074285",
+        "container_id": "18005535446831253",
+        "video_url": "https://github.com/rajabhinav379-web/cliporbit-cloud/releases/download/ig-staging-temp/CO-SANTA-CRUZ-003-ig-reels-169c8bec.mp4",
+        "status": "published"
+      },
+      "completed_at": "2026-12-20T14:57:18.107729+00:00"
     }
   },
-  "updated_at": "2026-12-20T14:56:24.926609+00:00",
+  "updated_at": "2026-12-20T14:57:18.107729+00:00",
   "uploads_by_run": {
     "50493311832": {
       "CO-SANTA-CRUZ-001:youtube": {
@@ -546,13 +553,20 @@
         "completed_at": "2026-12-20T14:56:23.754859+00:00"
       },
       "CO-SANTA-CRUZ-003:instagram": {
-        "status": "upload_started",
+        "status": "published",
         "candidate_id": "CO-SANTA-CRUZ-003",
         "platform": "instagram",
         "started_at": "2026-12-20T14:56:24.926609+00:00",
         "actor": "rajabhinav379-web",
         "source_run_id": "50631499402",
-        "run_id": "50631499402"
+        "run_id": "50631499402",
+        "result": {
+          "media_id": "18126146306074285",
+          "container_id": "18005535446831253",
+          "video_url": "https://github.com/rajabhinav379-web/cliporbit-cloud/releases/download/ig-staging-temp/CO-SANTA-CRUZ-003-ig-reels-169c8bec.mp4",
+          "status": "published"
+        },
+        "completed_at": "2026-12-20T14:57:18.107729+00:00"
       }
     }
   }
