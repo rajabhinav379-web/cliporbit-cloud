@@ -5,43 +5,47 @@
     "CO-SANTA-CRUZ-003": {
       "candidate_id": "CO-SANTA-CRUZ-003",
       "campaign_id": "santa-cruz",
-      "run_id": "50127113647",
-      "source_run_id": "50127113647",
+      "run_id": "50631499402",
+      "source_run_id": "50631499402",
       "decision": "approved",
       "notes": "Approved via Telegram button",
       "reviewer": "rajabhinav379-web",
-      "timestamp": "2026-12-17T20:05:47.840984+00:00",
-      "reviewed_at": "2026-12-17T20:05:47.840984+00:00"
+      "timestamp": "2026-12-20T14:53:20.941216+00:00",
+      "reviewed_at": "2026-12-20T14:53:20.941216+00:00",
+      "chat_id": "6133723413",
+      "message_id": "171",
+      "callback_query_id": "7897397388606882615",
+      "update_id": 765815685
     },
     "CO-SANTA-CRUZ-002": {
       "candidate_id": "CO-SANTA-CRUZ-002",
       "campaign_id": "santa-cruz",
-      "run_id": "50493311832",
-      "source_run_id": "50493311832",
+      "run_id": "50631499402",
+      "source_run_id": "50631499402",
       "decision": "approved",
       "notes": "Approved via Telegram button",
       "reviewer": "rajabhinav379-web",
-      "timestamp": "2026-12-19T14:23:51.036954+00:00",
-      "reviewed_at": "2026-12-19T14:23:51.036954+00:00",
+      "timestamp": "2026-12-20T14:53:20.941216+00:00",
+      "reviewed_at": "2026-12-20T14:53:20.941216+00:00",
       "chat_id": "6133723413",
-      "message_id": "159",
-      "callback_query_id": "7897397388130758653",
-      "update_id": 765815681
+      "message_id": "170",
+      "callback_query_id": "7897397387934805265",
+      "update_id": 765815684
     },
     "CO-SANTA-CRUZ-001": {
       "candidate_id": "CO-SANTA-CRUZ-001",
       "campaign_id": "santa-cruz",
-      "run_id": "50493311832",
-      "source_run_id": "50493311832",
+      "run_id": "50631499402",
+      "source_run_id": "50631499402",
       "decision": "approved",
       "notes": "Approved via Telegram button",
       "reviewer": "rajabhinav379-web",
-      "timestamp": "2026-12-19T14:23:51.036954+00:00",
-      "reviewed_at": "2026-12-19T14:23:51.036954+00:00",
+      "timestamp": "2026-12-20T14:53:20.941216+00:00",
+      "reviewed_at": "2026-12-20T14:53:20.941216+00:00",
       "chat_id": "6133723413",
-      "message_id": "158",
-      "callback_query_id": "7897397389835502549",
-      "update_id": 765815682
+      "message_id": "169",
+      "callback_query_id": "7897397391022444924",
+      "update_id": 765815683
     },
     "CO-SANTA-CRUZ-004": {
       "candidate_id": "CO-SANTA-CRUZ-004",
@@ -100,7 +104,7 @@
     }
   },
   "notes": "Use owner-approved decisions only after watching each rendered clip.",
-  "updated_at": "2026-12-19T14:23:51.036954+00:00",
+  "updated_at": "2026-12-20T14:53:20.941216+00:00",
   "decisions_by_run": {
     "48740495688": {
       "CO-SANTA-CRUZ-002": {
@@ -332,6 +336,53 @@
         "callback_query_id": "7897397389835502549",
         "update_id": 765815682
       }
+    },
+    "50631499402": {
+      "CO-SANTA-CRUZ-001": {
+        "candidate_id": "CO-SANTA-CRUZ-001",
+        "campaign_id": "santa-cruz",
+        "run_id": "50631499402",
+        "source_run_id": "50631499402",
+        "decision": "approved",
+        "notes": "Approved via Telegram button",
+        "reviewer": "rajabhinav379-web",
+        "timestamp": "2026-12-20T14:53:20.941216+00:00",
+        "reviewed_at": "2026-12-20T14:53:20.941216+00:00",
+        "chat_id": "6133723413",
+        "message_id": "169",
+        "callback_query_id": "7897397391022444924",
+        "update_id": 765815683
+      },
+      "CO-SANTA-CRUZ-002": {
+        "candidate_id": "CO-SANTA-CRUZ-002",
+        "campaign_id": "santa-cruz",
+        "run_id": "50631499402",
+        "source_run_id": "50631499402",
+        "decision": "approved",
+        "notes": "Approved via Telegram button",
+        "reviewer": "rajabhinav379-web",
+        "timestamp": "2026-12-20T14:53:20.941216+00:00",
+        "reviewed_at": "2026-12-20T14:53:20.941216+00:00",
+        "chat_id": "6133723413",
+        "message_id": "170",
+        "callback_query_id": "7897397387934805265",
+        "update_id": 765815684
+      },
+      "CO-SANTA-CRUZ-003": {
+        "candidate_id": "CO-SANTA-CRUZ-003",
+        "campaign_id": "santa-cruz",
+        "run_id": "50631499402",
+        "source_run_id": "50631499402",
+        "decision": "approved",
+        "notes": "Approved via Telegram button",
+        "reviewer": "rajabhinav379-web",
+        "timestamp": "2026-12-20T14:53:20.941216+00:00",
+        "reviewed_at": "2026-12-20T14:53:20.941216+00:00",
+        "chat_id": "6133723413",
+        "message_id": "171",
+        "callback_query_id": "7897397388606882615",
+        "update_id": 765815685
+      }
     }
   },
   "processed_callbacks": {
@@ -354,7 +405,37 @@
       "callback_query_id": "7897397389835502549",
       "update_id": 765815682,
       "recorded_at": "2026-12-19T14:23:51.036954+00:00"
+    },
+    "6133723413:169:7897397391022444924": {
+      "candidate_id": "CO-SANTA-CRUZ-001",
+      "run_id": "50631499402",
+      "decision": "approved",
+      "chat_id": "6133723413",
+      "message_id": "169",
+      "callback_query_id": "7897397391022444924",
+      "update_id": 765815683,
+      "recorded_at": "2026-12-20T14:53:20.941216+00:00"
+    },
+    "6133723413:170:7897397387934805265": {
+      "candidate_id": "CO-SANTA-CRUZ-002",
+      "run_id": "50631499402",
+      "decision": "approved",
+      "chat_id": "6133723413",
+      "message_id": "170",
+      "callback_query_id": "7897397387934805265",
+      "update_id": 765815684,
+      "recorded_at": "2026-12-20T14:53:20.941216+00:00"
+    },
+    "6133723413:171:7897397388606882615": {
+      "candidate_id": "CO-SANTA-CRUZ-003",
+      "run_id": "50631499402",
+      "decision": "approved",
+      "chat_id": "6133723413",
+      "message_id": "171",
+      "callback_query_id": "7897397388606882615",
+      "update_id": 765815685,
+      "recorded_at": "2026-12-20T14:53:20.941216+00:00"
     }
   },
-  "telegram_last_update_id": 765815682
+  "telegram_last_update_id": 765815685
 }
