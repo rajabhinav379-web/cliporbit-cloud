@@ -14,7 +14,8 @@ source:
   external_footage_allowed: false
   approved_channel: "https://www.tonyrx.com/"
   recent_videos_only: true
-  # Paste approved Tony Rx YouTube video/episode URLs below (one per line):
+  # Option A: Replace approved_urls: [] with official Tony Rx YouTube video/episode URL(s):
+  # REPLACE WITH REAL TONY RX URL: https://www.youtube.com/watch?v=...
   approved_urls: []
 
 platforms:
@@ -54,8 +55,7 @@ content:
     - "guaranteed cure"
     - "100% cure"
     - "guaranteed results"
-    - "santacruz"
-    - "VC10"
+    - "guaranteed outcome"
   hook_templates:
     - "Don't wait to get sick..."
     - "Tony Rx explains..."

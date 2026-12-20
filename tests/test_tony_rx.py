@@ -71,6 +71,12 @@ class TonyRxConfigAndDefaultTests(unittest.TestCase):
         for prod in TONY_RX_PRODUCTS:
             self.assertIn(prod, yaml_text)
         self.assertIn("strip_urls: false", yaml_text)
+        self.assertIn("# REPLACE WITH REAL TONY RX URL: https://www.youtube.com/watch?v=...", yaml_text)
+        self.assertIn("approved_urls: []", yaml_text)
+        low_yaml = yaml_text.lower()
+        self.assertNotIn("santa-cruz", low_yaml)
+        self.assertNotIn("santacruz", low_yaml)
+        self.assertNotIn("vc10", low_yaml)
 
         elig = json.loads(elig_path.read_text(encoding="utf-8"))
         self.assertEqual(elig["campaign_id"], "tony-rx")
