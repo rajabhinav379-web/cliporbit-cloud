@@ -880,6 +880,74 @@ def _resolve_approval_entry(approvals: dict[str, Any], candidate_id: str, run_id
     return legacy if isinstance(legacy, dict) else {}
 
 
+def requires_draft_pre_approval(campaign: dict[str, Any]) -> bool:
+    """Return True when campaign requires draft pre-approval before live posting."""
+    sub = campaign.get("submission") or {}
+    explicit = sub.get("draft_pre_approval_required")
+    if isinstance(explicit, bool):
+        return explicit
+    cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
+    return cid == "tony-rx"
+
+
+def is_draft_pre_approved(
+    campaign: dict[str, Any],
+    approval_entry: dict[str, Any] | None = None,
+    approvals_doc: dict[str, Any] | None = None,
+    source_run_id: str = "",
+    *,
+    cli_confirmed: bool = False,
+) -> bool:
+    """Return True only when draft pre-approval is explicitly confirmed."""
+    if cli_confirmed is True:
+        return True
+    sub = campaign.get("submission") or {}
+    if sub.get("draft_pre_approved") is True:
+        return True
+    if isinstance(approval_entry, dict) and approval_entry.get("draft_pre_approved") is True:
+        return True
+    if isinstance(approvals_doc, dict):
+        if approvals_doc.get("draft_pre_approved") is True:
+            return True
+        run_key = str(source_run_id or "").strip()
+        approved_runs = approvals_doc.get("draft_pre_approved_runs")
+        if run_key:
+            if isinstance(approved_runs, list) and run_key in [str(r).strip() for r in approved_runs]:
+                return True
+            if isinstance(approved_runs, dict) and approved_runs.get(run_key) is True:
+                return True
+    return False
+
+
+def draft_pre_approval_issues(
+    campaign: dict[str, Any],
+    approvals_doc: dict[str, Any] | None,
+    candidate_ids: list[str],
+    source_run_id: str,
+    *,
+    cli_confirmed: bool = False,
+) -> list[str]:
+    """Return blocking issues when campaign requires draft pre-approval that is unconfirmed."""
+    if not requires_draft_pre_approval(campaign):
+        return []
+    if not candidate_ids:
+        return ["Draft pre-approval is not confirmed before live posting"]
+    missing_issues: list[str] = []
+    for item in candidate_ids:
+        entry = _resolve_approval_entry(approvals_doc or {}, item, source_run_id)
+        if not is_draft_pre_approved(
+            campaign,
+            entry,
+            approvals_doc,
+            source_run_id,
+            cli_confirmed=cli_confirmed,
+        ):
+            missing_issues.append(
+                f"{item} lacks confirmed draft pre-approval (Content Rewards rule: drafts require pre-approval before posting)"
+            )
+    return missing_issues
+
+
 def _resolve_upload_entry(
     ledger: dict[str, Any],
     candidate_id: str,
@@ -909,6 +977,7 @@ def main():
     p.add_argument("--approvals",required=True,type=Path);p.add_argument("--package",required=True,type=Path)
     p.add_argument("--candidate-ids",required=True);p.add_argument("--source-run-id",required=True)
     p.add_argument("--platforms",default="youtube");p.add_argument("--publish-live",action="store_true")
+    p.add_argument("--draft-pre-approved",action="store_true",help="Confirm Content Rewards draft pre-approval before live publishing")
     p.add_argument("--send-telegram-review",action="store_true",help="Send selected package clips to Telegram for human review without publishing externally")
     p.add_argument("--notify-telegram",action="store_true",help="Send preflight/publish summary to Telegram when credentials are set")
     p.add_argument("--report",type=Path,default=Path("publish-report.json"));a=p.parse_args()
@@ -947,6 +1016,7 @@ def main():
         selected.append(clip)
       issues.extend(eligibility_issues(campaign,eligibility))
       if campaign.get("submission",{}).get("method_confirmed") is not True:issues.append("Campaign submission method is unconfirmed")
+      issues.extend(draft_pre_approval_issues(campaign,approvals,ids,str(a.source_run_id),cli_confirmed=a.draft_pre_approved))
       cap=campaign.get("caption",{})
       for key,label in [("episode_cta_text","CTA"),("advertising_disclosure_text","advertising disclosure")]:
         if not cap.get(key):issues.append(f"{label} is not confirmed")

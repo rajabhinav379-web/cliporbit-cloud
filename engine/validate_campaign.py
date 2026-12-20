@@ -84,6 +84,10 @@ def main():
     if destinations["facebook"]["enabled"]:
         require(bool(re.fullmatch(r"v[0-9]+\.[0-9]+", str(pub.get("facebook_graph_api_version", "")))), "Set a verified Graph API version before enabling Facebook")
     require(submission.get("approval_required") is True, "Submission approval must remain mandatory")
+    if "draft_pre_approval_required" in submission:
+        require(isinstance(submission.get("draft_pre_approval_required"), bool), "submission.draft_pre_approval_required must be a boolean")
+    if "draft_pre_approved" in submission:
+        require(isinstance(submission.get("draft_pre_approved"), bool), "submission.draft_pre_approved must be a boolean")
     print("===== CLIPORBIT CAMPAIGN VALIDATION PASSED =====")
     print(f"Campaign: {cid}")
     print(f"Content platforms in brief: {', '.join(enabled)}")

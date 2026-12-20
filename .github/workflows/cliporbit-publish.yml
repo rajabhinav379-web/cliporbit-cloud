@@ -30,6 +30,11 @@ on:
         required: true
         default: false
         type: boolean
+      draft_pre_approved:
+        description: Confirm Content Rewards draft pre-approval before live posting (required for tony-rx)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -146,6 +151,7 @@ jobs:
           CANDIDATE_IDS: ${{ inputs.candidate_ids || '' }}
           PLATFORMS: ${{ inputs.platforms || 'youtube,instagram' }}
           PUBLISH_LIVE: ${{ inputs.publish_live || false }}
+          DRAFT_PRE_APPROVED: ${{ inputs.draft_pre_approved || false }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_ACTOR: ${{ github.actor }}
@@ -170,7 +176,8 @@ jobs:
                   --platforms "$PLATFORMS" \
                   --notify-telegram \
                   --report publish-report.json)
-            if [ "$PUBLISH_LIVE" = "true" ] || [ "$EVENT_NAME" = "schedule" ]; then ARGS+=(--publish-live); fi
+            if [ "$DRAFT_PRE_APPROVED" = "true" ]; then ARGS+=(--draft-pre-approved); fi
+            if [ "$PUBLISH_LIVE" = "true" ]; then ARGS+=(--publish-live); fi
             python engine/publish.py "${ARGS[@]}"
             exit 0
           fi
@@ -178,12 +185,18 @@ jobs:
           python - <<'PY'
           import json, os, subprocess, sys
           from pathlib import Path
+          import yaml
+
+          sys.path.insert(0, os.getcwd())
+          import engine.publish as publish
 
           plan = json.loads(Path("/tmp/publish-plan.json").read_text(encoding="utf-8"))
+          campaign_id = os.environ["CAMPAIGN_ID"]
+          source_run_id = os.environ["SOURCE_RUN_ID"]
           if not plan:
               summary = {
-                  "campaign_id": os.environ["CAMPAIGN_ID"],
-                  "source_run_id": os.environ["SOURCE_RUN_ID"],
+                  "campaign_id": campaign_id,
+                  "source_run_id": source_run_id,
                   "status": "NO_NEW_APPROVED_CLIPS",
                   "blocked": False,
                   "uploads": [],
@@ -193,44 +206,84 @@ jobs:
               print(json.dumps(summary, indent=2))
               raise SystemExit(0)
 
-          live = os.environ.get("EVENT_NAME") == "schedule" or os.environ.get("PUBLISH_LIVE") == "true"
+          is_schedule = os.environ.get("EVENT_NAME") == "schedule"
+          live_requested = os.environ.get("PUBLISH_LIVE") == "true"
+          draft_pre_approved_input = os.environ.get("DRAFT_PRE_APPROVED") == "true"
+          campaign_path = Path(f"campaigns/{campaign_id}.yaml")
+          approvals_path = Path(f"approvals/{campaign_id}.json")
+          campaign_cfg = yaml.safe_load(campaign_path.read_text(encoding="utf-8"))
+          approvals_doc = json.loads(approvals_path.read_text(encoding="utf-8")) if approvals_path.is_file() else {}
+
           combined = {
-              "campaign_id": os.environ["CAMPAIGN_ID"],
-              "source_run_id": os.environ["SOURCE_RUN_ID"],
-              "mode": "LIVE" if live else "DRY_RUN",
+              "campaign_id": campaign_id,
+              "source_run_id": source_run_id,
+              "mode": "LIVE" if (live_requested or is_schedule) else "DRY_RUN",
               "platform_reports": {},
               "uploads": [],
               "issues": [],
               "blocked": False,
           }
           exit_code = 0
-          for plat, ids in plan.items():
-              report_file = Path(f"publish-report-{plat}.json")
+
+          def run_publish(plat: str, target_ids: list[str], *, go_live: bool, report_file: Path) -> None:
+              global exit_code
               cmd = [
                   sys.executable,
                   "engine/publish.py",
-                  "--campaign", f"campaigns/{os.environ['CAMPAIGN_ID']}.yaml",
-                  "--eligibility", f"campaigns/{os.environ['CAMPAIGN_ID']}-eligibility.json",
-                  "--approvals", f"approvals/{os.environ['CAMPAIGN_ID']}.json",
+                  "--campaign", str(campaign_path),
+                  "--eligibility", f"campaigns/{campaign_id}-eligibility.json",
+                  "--approvals", str(approvals_path),
                   "--package", "review-package",
-                  "--candidate-ids", ",".join(ids),
-                  "--source-run-id", os.environ["SOURCE_RUN_ID"],
+                  "--candidate-ids", ",".join(target_ids),
+                  "--source-run-id", source_run_id,
                   "--platforms", plat,
                   "--notify-telegram",
                   "--report", str(report_file),
               ]
-              if live:
+              if draft_pre_approved_input:
+                  cmd.append("--draft-pre-approved")
+              if go_live:
                   cmd.append("--publish-live")
               proc = subprocess.run(cmd)
               if report_file.is_file():
                   rep = json.loads(report_file.read_text(encoding="utf-8"))
-                  combined["platform_reports"][plat] = rep
+                  combined["platform_reports"][report_file.stem] = rep
                   combined["uploads"].extend(rep.get("uploads") or [])
                   combined["issues"].extend(rep.get("issues") or [])
                   combined["blocked"] = combined["blocked"] or bool(rep.get("blocked"))
               if proc.returncode != 0 and exit_code == 0:
                   exit_code = proc.returncode
-          combined["status"] = "UPLOADS_SUBMITTED" if (exit_code == 0 and combined["uploads"]) else ("PARTIAL_OR_BLOCKED" if exit_code != 0 else "DRY_RUN_COMPLETE")
+
+          for plat, ids in plan.items():
+              if live_requested:
+                  run_publish(plat, ids, go_live=True, report_file=Path(f"publish-report-{plat}.json"))
+              elif is_schedule:
+                  ready_ids = [
+                      cid for cid in ids
+                      if not publish.draft_pre_approval_issues(
+                          campaign_cfg, approvals_doc, [cid], source_run_id, cli_confirmed=draft_pre_approved_input
+                      )
+                  ]
+                  unapproved_ids = [cid for cid in ids if cid not in ready_ids]
+                  if ready_ids:
+                      run_publish(plat, ready_ids, go_live=True, report_file=Path(f"publish-report-{plat}.json"))
+                  if unapproved_ids:
+                      print(
+                          f"Skipping scheduled live upload on {plat} for {campaign_id}; "
+                          f"draft pre-approval required before posting: {', '.join(unapproved_ids)}"
+                      )
+                      run_publish(plat, unapproved_ids, go_live=False, report_file=Path(f"publish-report-{plat}-preflight.json"))
+              else:
+                  run_publish(plat, ids, go_live=False, report_file=Path(f"publish-report-{plat}.json"))
+
+          if exit_code != 0:
+              combined["status"] = "PARTIAL_OR_BLOCKED"
+          elif combined["uploads"]:
+              combined["status"] = "UPLOADS_SUBMITTED"
+          elif combined["blocked"]:
+              combined["status"] = "DRY_RUN_BLOCKED"
+          else:
+              combined["status"] = "DRY_RUN_COMPLETE"
           Path("publish-report.json").write_text(json.dumps(combined, indent=2), encoding="utf-8")
           raise SystemExit(exit_code)
           PY

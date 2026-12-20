@@ -108,6 +108,9 @@ submission:
   method: whop
   method_confirmed: true
   approval_required: true
+  draft_pre_approval_required: true
+  draft_pre_approved: false
+  draft_pre_approval_note: "Content Rewards rule: Drafts require pre-approval before posting."
 
 output:
   width: 1080
