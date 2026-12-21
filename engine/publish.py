@@ -104,6 +104,55 @@ TONY_RX_PROFILE: dict[str, Any] = {
     "disclosure_text": "Prescription requires a medical evaluation and clinician approval. #ad",
 }
 
+BOXABL_CLIPPING_PROFILE: dict[str, Any] = {
+    "brand_name": "BOXABL",
+    "website": "https://www.boxabl.com/",
+    "attribution_tag": "@boxabl",
+    "required_caption_mention": "BOXABL Casita foldable home",
+    "cta": "Inside the BOXABL Casita foldable home — tag @boxabl | boxabl.com",
+    "bio_text": (
+        "Folding factory-built Casita homes — clips & walkthroughs. "
+        "Tagging @boxabl | boxabl.com"
+    ),
+    "caption_template": (
+        "Inside the BOXABL Casita — a 20x20 foldable home built in the factory. "
+        "@boxabl #boxabl #casita #foldablehome #modularhomes #shorts #reels"
+    ),
+    "hashtags": [
+        "#boxabl",
+        "#casita",
+        "#foldablehome",
+        "#modularhomes",
+        "#shorts",
+        "#reels",
+    ],
+    "required_client_tags": ["@boxabl"],
+    "blocked_keywords": [
+        "kanye",
+        "kanye west",
+        "stock",
+        "ticker",
+        "share price",
+        "invest",
+        "ipo",
+        "scam",
+        "trash",
+        "fake",
+        "guaranteed cure",
+    ],
+    "disclosure_text": "Official BOXABL Casita clip featuring @boxabl #ad",
+}
+
+
+def _normalize_boxabl_spelling(text: str) -> str:
+    """Enforce exact all-caps BOXABL spelling while keeping @boxabl, #boxabl, and boxabl.com intact."""
+    return re.sub(
+        r"(?<![@#.\w/])\bboxabl\b(?![.\w-])",
+        "BOXABL",
+        str(text or ""),
+        flags=re.IGNORECASE,
+    )
+
 _LEGACY_SANTA_CRUZ_PATTERNS = (
     re.compile(r"(?i)(?:https?://)?(?:www\.)?santacruzpaleo\.com(?:/\S*)?"),
     re.compile(r"(?i)@santacruzmedicinals+\b"),
@@ -129,20 +178,40 @@ def _strip_legacy_santa_cruz_branding(text: str) -> str:
 def _campaign_caption_defaults(campaign: dict[str, Any]) -> dict[str, Any]:
     cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
     cap = dict(campaign.get("caption") or {})
-    if cid != "tony-rx":
-        return cap
-    merged = dict(cap)
-    merged.setdefault("cta", TONY_RX_PROFILE["cta"])
-    merged.setdefault("episode_cta_text", TONY_RX_PROFILE["cta"])
-    merged.setdefault("website", TONY_RX_PROFILE["website"])
-    merged.setdefault("caption_template", TONY_RX_PROFILE["caption_template"])
-    merged.setdefault("compliance_note", TONY_RX_PROFILE["compliance_note"])
-    merged.setdefault("advertising_disclosure_text", TONY_RX_PROFILE["disclosure_text"])
-    if not merged.get("required_hashtags"):
-        merged["required_hashtags"] = list(TONY_RX_PROFILE["hashtags"])
-    if not merged.get("hashtags"):
-        merged["hashtags"] = list(TONY_RX_PROFILE["hashtags"])
-    return merged
+    if cid == "tony-rx":
+        merged = dict(cap)
+        merged.setdefault("cta", TONY_RX_PROFILE["cta"])
+        merged.setdefault("episode_cta_text", TONY_RX_PROFILE["cta"])
+        merged.setdefault("website", TONY_RX_PROFILE["website"])
+        merged.setdefault("caption_template", TONY_RX_PROFILE["caption_template"])
+        merged.setdefault("compliance_note", TONY_RX_PROFILE["compliance_note"])
+        merged.setdefault("advertising_disclosure_text", TONY_RX_PROFILE["disclosure_text"])
+        if not merged.get("required_hashtags"):
+            merged["required_hashtags"] = list(TONY_RX_PROFILE["hashtags"])
+        if not merged.get("hashtags"):
+            merged["hashtags"] = list(TONY_RX_PROFILE["hashtags"])
+        return merged
+    if cid == "boxabl-clipping":
+        merged = dict(cap)
+        merged.setdefault("brand_name", BOXABL_CLIPPING_PROFILE["brand_name"])
+        merged.setdefault("website", BOXABL_CLIPPING_PROFILE["website"])
+        merged.setdefault("attribution_tag", BOXABL_CLIPPING_PROFILE["attribution_tag"])
+        merged.setdefault("required_caption_mention", BOXABL_CLIPPING_PROFILE["required_caption_mention"])
+        merged.setdefault("cta", BOXABL_CLIPPING_PROFILE["cta"])
+        merged.setdefault("episode_cta_text", BOXABL_CLIPPING_PROFILE["cta"])
+        merged.setdefault("bio_text", BOXABL_CLIPPING_PROFILE["bio_text"])
+        merged.setdefault("caption_template", BOXABL_CLIPPING_PROFILE["caption_template"])
+        merged.setdefault("advertising_disclosure_text", BOXABL_CLIPPING_PROFILE["disclosure_text"])
+        if not merged.get("required_client_tags"):
+            merged["required_client_tags"] = list(BOXABL_CLIPPING_PROFILE["required_client_tags"])
+        if not merged.get("required_hashtags"):
+            merged["required_hashtags"] = list(BOXABL_CLIPPING_PROFILE["hashtags"])
+        if not merged.get("hashtags"):
+            merged["hashtags"] = list(BOXABL_CLIPPING_PROFILE["hashtags"])
+        merged["strip_urls"] = False
+        merged["links_and_codes_in_bio_only"] = False
+        return merged
+    return cap
 
 
 def sanitize_caption(text: str, campaign: dict[str, Any]) -> str:
@@ -152,7 +221,9 @@ def sanitize_caption(text: str, campaign: dict[str, Any]) -> str:
     out = str(text or "")
     if cid == "tony-rx":
         out = _strip_legacy_santa_cruz_branding(out)
-    strip_urls = bool(cap.get("strip_urls") or cap.get("links_and_codes_in_bio_only"))
+    elif cid == "boxabl-clipping":
+        out = _normalize_boxabl_spelling(out)
+    strip_urls = False if cid == "boxabl-clipping" else bool(cap.get("strip_urls") or cap.get("links_and_codes_in_bio_only"))
     blocked_domains = [str(d).strip() for d in (cap.get("blocked_domains") or []) if str(d).strip()]
     blocked_codes = [str(c).strip() for c in (cap.get("blocked_promo_codes") or []) if str(c).strip()]
 
@@ -227,7 +298,14 @@ def enforce_required_hashtags(text: str, campaign: dict[str, Any], *, max_len: i
 
 
 def _find_blocked_keyword(text: str, campaign: dict[str, Any]) -> str | None:
-    blocked = campaign.get("content", {}).get("blocked_keywords") or []
+    cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
+    blocked: list[str] = list(campaign.get("content", {}).get("blocked_keywords") or [])
+    if cid == "boxabl-clipping":
+        seen = {str(k).strip().lower() for k in blocked if str(k).strip()}
+        for kw in BOXABL_CLIPPING_PROFILE["blocked_keywords"]:
+            if kw.lower() not in seen:
+                blocked.append(kw)
+                seen.add(kw.lower())
     for kw in blocked:
         cleaned = str(kw).strip()
         if not cleaned:
@@ -250,6 +328,18 @@ def metadata(clip,campaign):
         cta=str(cap.get("episode_cta_text") or cap.get("cta") or "").strip()
         disclosure=str(cap.get("advertising_disclosure_text") or cap.get("compliance_note") or "").strip()
         pieces=[lead,cta,disclosure," ".join(map(str,cap.get("required_client_tags",[])))]
+    elif cid=="boxabl-clipping":
+        lead=excerpt or str(cap.get("caption_template","")).strip()
+        mention=str(cap.get("required_caption_mention") or BOXABL_CLIPPING_PROFILE["required_caption_mention"]).strip()
+        cta=str(cap.get("episode_cta_text") or cap.get("cta") or "").strip()
+        disclosure=str(cap.get("advertising_disclosure_text") or "").strip()
+        client_tags=" ".join(map(str,cap.get("required_client_tags") or ["@boxabl"]))
+        pieces=[lead]
+        if mention and mention.lower() not in f"{title} {lead} {cta}".lower():
+            pieces.append(mention)
+        pieces.extend([cta,disclosure])
+        if client_tags and client_tags.lower() not in " ".join(pieces).lower():
+            pieces.append(client_tags)
     else:
         pieces=[excerpt,str(cap.get("episode_cta_text","")).strip(),
           str(cap.get("advertising_disclosure_text","")).strip()," ".join(map(str,cap.get("required_client_tags",[])))]
@@ -571,7 +661,7 @@ def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
         if t and t.lower() not in {h.lower() for h in hashtags}:
             hashtags.append(t)
 
-    if cid != "tony-rx":
+    if cid not in {"tony-rx", "boxabl-clipping"}:
         raw_topics = list(clip.get("topic_tags") or [])
         if clip.get("primary_topic") and clip["primary_topic"] not in raw_topics:
             raw_topics.insert(0, clip["primary_topic"])
@@ -588,17 +678,24 @@ def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
         excerpt = excerpt[:217].rstrip() + "..."
 
     hook = str(clip.get("hook_idea") or clip.get("title") or "").strip()
-    if cid == "tony-rx" and not excerpt:
+    if cid in {"tony-rx", "boxabl-clipping"} and not excerpt:
         excerpt = str(cap.get("caption_template") or "").strip()
 
-    pieces = [
-        hook,
-        excerpt,
-        str(cap.get("episode_cta_text") or cap.get("cta") or "").strip(),
-        str(cap.get("advertising_disclosure_text") or cap.get("compliance_note") or "").strip(),
-        tags,
-        " ".join(hashtags[:10]),
-    ]
+    cta_line = str(cap.get("episode_cta_text") or cap.get("cta") or "").strip()
+    disclosure_line = (
+        str(cap.get("advertising_disclosure_text") or "").strip()
+        if cid == "boxabl-clipping"
+        else str(cap.get("advertising_disclosure_text") or cap.get("compliance_note") or "").strip()
+    )
+    pieces = [hook, excerpt]
+    if cid == "boxabl-clipping":
+        mention = str(cap.get("required_caption_mention") or BOXABL_CLIPPING_PROFILE["required_caption_mention"]).strip()
+        if mention and mention.lower() not in f"{hook} {excerpt} {cta_line}".lower():
+            pieces.append(mention)
+    pieces.extend([cta_line, disclosure_line])
+    if tags and tags.lower() not in " ".join(p for p in pieces if p).lower():
+        pieces.append(tags)
+    pieces.append(" ".join(hashtags[:10]))
     cleaned = sanitize_caption("\n\n".join(x for x in pieces if x), campaign)
     return enforce_required_hashtags(cleaned, campaign, max_len=2200)
 
@@ -1024,8 +1121,17 @@ def main():
       if campaign.get("publishing",{}).get("enabled") is not True:issues.append("Campaign publishing integration disabled")
       if "youtube" in platforms and not campaign.get("publishing",{}).get("destinations",{}).get("youtube",{}).get("publisher_channel_id"):issues.append("Publishing YouTube channel ID not configured")
       for clip in selected:
+        yt_title, yt_desc = metadata(clip, campaign)
+        ig_desc = instagram_caption(clip, campaign)
         blocked_hit=_find_blocked_keyword(
-          " ".join([str(clip.get("title","")),str(clip.get("hook_idea","")),str(clip.get("transcript_excerpt",""))]),
+          " ".join([
+            str(clip.get("title","")),
+            str(clip.get("hook_idea","")),
+            str(clip.get("transcript_excerpt","")),
+            yt_title,
+            yt_desc,
+            ig_desc,
+          ]),
           campaign,
         )
         if blocked_hit:

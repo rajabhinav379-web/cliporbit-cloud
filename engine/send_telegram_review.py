@@ -34,6 +34,18 @@ TONY_RX_REVIEW_DEFAULTS = {
     ),
 }
 
+BOXABL_CLIPPING_REVIEW_DEFAULTS = {
+    "cta": "Inside the BOXABL Casita foldable home — tag @boxabl | boxabl.com",
+    "hashtags": "#boxabl #casita #foldablehome #modularhomes #shorts #reels",
+    "compliance_note": (
+        "Spell BOXABL in all caps, mention BOXABL Casita foldable home, and tag @boxabl."
+    ),
+}
+
+
+def _normalize_boxabl_spelling(text: str) -> str:
+    return re.sub(r"(?<![@#.\w/])\bboxabl\b(?![.\w-])", "BOXABL", str(text or ""), flags=re.IGNORECASE)
+
 
 def redact_secrets(text: Any, secrets: list[str] | tuple[str, ...]) -> str:
     """Redact bot tokens, chat IDs, and bot URL segments from text."""
@@ -171,6 +183,10 @@ def build_clip_caption(clip: dict[str, Any], campaign_id: str, run_id: str) -> s
     score = clip.get("score", "?")
     hook = str(clip.get("hook_idea", "")).strip()
     notes = [str(n).strip() for n in (clip.get("boundary_review_notes") or []) if str(n).strip()]
+    campaign_lower = campaign_id.strip().lower()
+    if campaign_lower == "boxabl-clipping":
+        title = _normalize_boxabl_spelling(title)
+        hook = _normalize_boxabl_spelling(hook)
 
     lines = [
         f"{cid} | {campaign_id} | {duration}s | score {score}",
@@ -182,10 +198,14 @@ def build_clip_caption(clip: dict[str, Any], campaign_id: str, run_id: str) -> s
         lines.append(f"Hook: {hook}")
     if notes:
         lines.append("Notes: " + "; ".join(notes))
-    if campaign_id.strip().lower() == "tony-rx":
+    if campaign_lower == "tony-rx":
         lines.append(f"CTA: {TONY_RX_REVIEW_DEFAULTS['cta']}")
         lines.append(f"Tags: {TONY_RX_REVIEW_DEFAULTS['hashtags']}")
         lines.append(f"Compliance: {TONY_RX_REVIEW_DEFAULTS['compliance_note']}")
+    elif campaign_lower == "boxabl-clipping":
+        lines.append(f"CTA: {BOXABL_CLIPPING_REVIEW_DEFAULTS['cta']}")
+        lines.append(f"Tags: {BOXABL_CLIPPING_REVIEW_DEFAULTS['hashtags']}")
+        lines.append(f"Compliance: {BOXABL_CLIPPING_REVIEW_DEFAULTS['compliance_note']}")
     lines.append("Review only — does not approve or publish.")
     return truncate_text("\n".join(lines), MAX_CAPTION_CHARS)
 
@@ -380,6 +400,10 @@ def send_package_to_telegram(
         summary_lines.append(f"Logs: {run_url}")
     if resolved_campaign.strip().lower() == "tony-rx":
         summary_lines.append(f"Brand: Tony Rx (tonyrx.com) | {TONY_RX_REVIEW_DEFAULTS['compliance_note']}")
+    elif resolved_campaign.strip().lower() == "boxabl-clipping":
+        summary_lines.append(
+            f"Brand: BOXABL (boxabl.com, @boxabl) | {BOXABL_CLIPPING_REVIEW_DEFAULTS['compliance_note']}"
+        )
     summary_lines.append("Human review required. Nothing has been approved or published.")
     summary_text = truncate_text("\n".join(summary_lines), MAX_MESSAGE_CHARS)
 

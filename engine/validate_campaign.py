@@ -5,7 +5,7 @@ import os, re, sys
 try:
     import yaml
 except ImportError:
-    print("ERROR: PyYAML is not installed."); sys.exit(1)
+    yaml = None
 
 def fail(message):
     print("ERROR:", message); sys.exit(1)
@@ -15,6 +15,8 @@ def is_number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 def main():
+    if yaml is None:
+        fail("PyYAML is not installed.")
     cid = os.getenv("CAMPAIGN_ID", "tony-rx").strip()
     require(bool(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", cid)), "Invalid campaign ID")
     root = Path(__file__).resolve().parents[1]
@@ -88,6 +90,16 @@ def main():
         require(isinstance(submission.get("draft_pre_approval_required"), bool), "submission.draft_pre_approval_required must be a boolean")
     if "draft_pre_approved" in submission:
         require(isinstance(submission.get("draft_pre_approved"), bool), "submission.draft_pre_approved must be a boolean")
+    if caption.get("client_tags_required") is True:
+        require(bool(caption.get("required_client_tags")), "Required client tags must be configured")
+    if cid == "boxabl-clipping":
+        req_tags = [str(t).strip() for t in (caption.get("required_client_tags") or [])]
+        require("@boxabl" in req_tags, "BOXABL campaign must require @boxabl tag")
+        require(caption.get("brand_name") == "BOXABL" and content.get("exact_brand_spelling") == "BOXABL", "BOXABL must be spelled in all caps")
+        require(caption.get("strip_urls") is False, "BOXABL campaign must preserve boxabl.com and @boxabl")
+        require(submission.get("draft_pre_approval_required") is False, "BOXABL campaign keeps draft_pre_approval_required disabled")
+        blocked_lower = {str(k).strip().lower() for k in (content.get("blocked_keywords") or [])}
+        require({"kanye", "kanye west", "stock", "ticker"}.issubset(blocked_lower), "BOXABL campaign must block Kanye West and stock/ticker keywords")
     print("===== CLIPORBIT CAMPAIGN VALIDATION PASSED =====")
     print(f"Campaign: {cid}")
     print(f"Content platforms in brief: {', '.join(enabled)}")

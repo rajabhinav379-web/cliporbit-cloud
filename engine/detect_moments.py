@@ -101,6 +101,14 @@ TOPIC_TERMS: dict[str, dict[str, float]] = {
         "preparedness": 4.0, "emergency kit": 4.5,
         "travel kit": 4.2, "clinician": 3.8,
     },
+    "Home, modular construction, and BOXABL Casita": {
+        "boxabl": 5.0, "boxabl casita": 5.0, "casita": 5.0,
+        "foldable home": 4.8, "folding home": 4.5,
+        "modular home": 4.2, "modular homes": 4.2,
+        "factory-built": 4.0, "factory built": 4.0,
+        "prefab": 3.8, "adu": 3.8, "unfold": 3.8,
+        "tiny home": 3.5, "20x20": 4.0, "housing": 2.8,
+    },
 }
 
 # High-specificity evidence is required: broad words like "people" or "model"
@@ -121,6 +129,9 @@ STRONG_EVIDENCE = {
     "blood sugar", "insulin", "fasting", "paleo",
     "tony rx", "tonyrx", "telehealth", "prescription",
     "preparedness", "emergency kit", "travel kit", "clinician",
+    "boxabl", "boxabl casita", "casita", "foldable home", "folding home",
+    "modular home", "modular homes", "factory-built", "factory built",
+    "prefab", "adu", "unfold", "20x20",
 }
 
 LESSON_CUES = [
@@ -147,8 +158,40 @@ HOOK_TEMPLATES = {
     "Business model and economics": "A lesson about business models and commercial trade-offs",
     "Leadership and culture": "A lesson about leadership and company culture",
     "Health, nutrition, and wellness": "An insight about nutrition, hydration, and daily health",
+    "Home, modular construction, and BOXABL Casita": "Inside the BOXABL Casita foldable home",
 }
 BAD_STARTS = {"and", "but", "because", "which", "that", "so", "or", "although"}
+
+BOXABL_DEFAULT_BLOCKED_KEYWORDS = (
+    "kanye",
+    "kanye west",
+    "stock",
+    "ticker",
+    "share price",
+    "invest",
+    "ipo",
+    "scam",
+    "trash",
+    "fake",
+    "guaranteed cure",
+)
+
+BOXABL_DEFAULT_HOOK_TEMPLATES = (
+    "Inside the BOXABL Casita...",
+    "How BOXABL unfolds a home...",
+    "Look inside this BOXABL foldable home...",
+    "Why the BOXABL Casita installs fast...",
+)
+
+
+def normalize_boxabl_spelling(text: str) -> str:
+    """Enforce exact all-caps BOXABL spelling while keeping @boxabl, #boxabl, and boxabl.com intact."""
+    return re.sub(
+        r"(?<![@#.\w/])\bboxabl\b(?![.\w-])",
+        "BOXABL",
+        str(text or ""),
+        flags=re.IGNORECASE,
+    )
 
 
 def words(text: str) -> list[str]:
@@ -418,8 +461,10 @@ def build_contextual_hook(
                 return tmpl
         return hook_templates[0]
 
-    if any(k in lower for k in ("how to", "step", "routine", "protocol", "make sure", "do this")):
-        template = pick("shows you how to")
+    if any(k in lower for k in ("unfold", "fold", "how to", "step", "factory", "built")):
+        template = pick("unfolds") if any("unfolds" in t.lower() for t in hook_templates) else pick("shows you how to")
+    elif any(k in lower for k in ("fast", "install", "hours", "quick", "delivery")):
+        template = pick("fast") if any("fast" in t.lower() for t in hook_templates) else pick("explains")
     elif any(k in lower for k in ("myth", "lie", "wrong", "scam", "toxic", "avoid", "problem", "harmful")):
         template = pick("exposes")
     elif any(k in lower for k in ("secret", "truth", "actually", "nobody talks", "surprising")):
@@ -521,6 +566,17 @@ def detect_candidates(
     blocked_keywords: list[str] | None = None,
     hook_templates: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    is_boxabl = campaign_id.strip().lower() == "boxabl-clipping"
+    effective_blocked = (
+        list(BOXABL_DEFAULT_BLOCKED_KEYWORDS)
+        if blocked_keywords is None and is_boxabl
+        else blocked_keywords
+    )
+    effective_hooks = (
+        list(BOXABL_DEFAULT_HOOK_TEMPLATES)
+        if hook_templates is None and is_boxabl
+        else hook_templates
+    )
     min_segments = 2 if min_duration >= 25.0 else 1
     min_words = _min_word_threshold(min_duration)
     scored: list[dict[str, Any]] = []
@@ -536,27 +592,33 @@ def detect_candidates(
             if duration < min_duration or len(window) < min_segments:
                 continue
             window_text = " ".join(str(item.get("text", "")) for item in window)
-            if contains_blocked_keyword(window_text, blocked_keywords):
+            if contains_blocked_keyword(window_text, effective_blocked):
                 continue
             candidate = score_window(window, min_duration, max_duration)
             if candidate is not None and candidate["word_count"] >= min_words:
                 templated = build_contextual_hook(
                     str(candidate.get("transcript_excerpt", window_text)),
                     str(candidate.get("primary_topic", "")),
-                    hook_templates,
+                    effective_hooks,
                 )
                 if templated:
                     candidate["hook_idea"] = templated
+                if is_boxabl:
+                    candidate["hook_idea"] = normalize_boxabl_spelling(candidate.get("hook_idea", ""))
+                    candidate["primary_topic"] = normalize_boxabl_spelling(candidate.get("primary_topic", ""))
                 scored.append(candidate)
             elif len(words(window_text)) >= min_words and not scored:
                 general = score_general_window(window, min_duration, max_duration)
                 templated = build_contextual_hook(
                     str(general.get("transcript_excerpt", window_text)),
                     str(general.get("primary_topic", "")),
-                    hook_templates,
+                    effective_hooks,
                 )
                 if templated:
                     general["hook_idea"] = templated
+                if is_boxabl:
+                    general["hook_idea"] = normalize_boxabl_spelling(general.get("hook_idea", ""))
+                    general["primary_topic"] = normalize_boxabl_spelling(general.get("primary_topic", ""))
                 general_candidates.append(general)
 
     pool = scored if scored else general_candidates
@@ -616,6 +678,18 @@ def build_gemini_prompt(
             "COMPLIANCE RULE: Prescription requires a medical evaluation and clinician approval. "
             "Do not make guaranteed medical outcome claims.\n"
             "Avoid clickbait, profanity, overlapping clips, or any legacy non-Tony-Rx brand references.\n"
+        )
+    elif campaign_id == "boxabl-clipping":
+        focus_instructions = (
+            "for BOXABL (https://www.boxabl.com/, agency: Clip Farm), showcasing the BOXABL Casita foldable home.\n"
+            "EXACT SPELLING RULE: Always spell BOXABL in all caps as 'BOXABL' in titles, hooks, and captions.\n"
+            "Focus on clips that show the 20x20 foldable home, factory assembly, unfolding walkthroughs, or fast setup.\n"
+            "Attribution & caption context: mention 'BOXABL Casita foldable home', tag @boxabl, boxabl.com.\n"
+            "Target hashtags: #boxabl #casita #foldablehome #modularhomes #shorts #reels.\n"
+            "EXCLUSION RULE: Strictly exclude any clip mentioning Kanye West ('kanye', 'kanye west'), "
+            "stock/ticker/share price/IPO/investing ('stock', 'ticker', 'share price', 'invest', 'ipo'), "
+            "or 'scam', 'trash', 'fake', or 'guaranteed cure'.\n"
+            "Avoid clickbait, profanity, overlapping clips, or unrelated campaign branding.\n"
         )
     elif hook_templates:
         focus_instructions = (
@@ -766,9 +840,23 @@ def validate_gemini_candidates(
     hook_templates: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate and normalize Gemini-proposed candidates against transcript segments."""
+    is_boxabl = campaign_id.strip().lower() == "boxabl-clipping"
+    effective_blocked = (
+        list(BOXABL_DEFAULT_BLOCKED_KEYWORDS)
+        if blocked_keywords is None and is_boxabl
+        else blocked_keywords
+    )
+    effective_hooks = (
+        list(BOXABL_DEFAULT_HOOK_TEMPLATES)
+        if hook_templates is None and is_boxabl
+        else hook_templates
+    )
+
     min_words = _min_word_threshold(min_duration)
     validated: list[dict[str, Any]] = []
     for raw in raw_candidates:
+        if not isinstance(raw, dict):
+            continue
         try:
             req_start = float(raw["start_seconds"])
             req_end = float(raw["end_seconds"])
@@ -785,7 +873,9 @@ def validate_gemini_candidates(
         end = window[-1]["end"]
         duration = end - start
         text = " ".join(item["text"] for item in window).strip()
-        if contains_blocked_keyword(text, blocked_keywords):
+        if contains_blocked_keyword(text, effective_blocked):
+            continue
+        if contains_blocked_keyword(str(raw.get("hook_idea") or ""), effective_blocked):
             continue
         tokens = words(text)
         token_count = len(tokens)
@@ -809,17 +899,20 @@ def validate_gemini_candidates(
             primary_topic = sorted_topics[0][0] if sorted_topics else "General business discussion"
 
         hook_idea = str(raw.get("hook_idea") or "").strip()
-        if hook_templates:
-            templated = build_contextual_hook(text, primary_topic, hook_templates)
+        if effective_hooks:
+            templated = build_contextual_hook(text, primary_topic, effective_hooks)
             if not hook_idea or not any(
                 re.sub(r"\.\.\.\s*$", "", t).strip().lower() in hook_idea.lower()
-                for t in hook_templates
+                for t in effective_hooks
             ):
                 hook_idea = templated or hook_idea
         if not hook_idea:
             hook_idea = HOOK_TEMPLATES.get(
                 primary_topic, "A practical business insight from the conversation"
             )
+        if is_boxabl:
+            hook_idea = normalize_boxabl_spelling(hook_idea)
+            primary_topic = normalize_boxabl_spelling(primary_topic)
 
         raw_evidence = raw.get("strong_business_evidence")
         evidence = (
@@ -923,6 +1016,17 @@ def detect_candidates_with_fallback(
     """Use Gemini ranking when GEMINI_API_KEY is available, falling back to heuristics."""
     resolved_key = (os.getenv("GEMINI_API_KEY", "") if api_key is None else api_key).strip()
     fallback_reason: str | None = None
+    is_boxabl = campaign_id.strip().lower() == "boxabl-clipping"
+    effective_blocked = (
+        list(BOXABL_DEFAULT_BLOCKED_KEYWORDS)
+        if blocked_keywords is None and is_boxabl
+        else blocked_keywords
+    )
+    effective_hooks = (
+        list(BOXABL_DEFAULT_HOOK_TEMPLATES)
+        if hook_templates is None and is_boxabl
+        else hook_templates
+    )
 
     if resolved_key:
         try:
@@ -932,16 +1036,16 @@ def detect_candidates_with_fallback(
                 max_duration,
                 max_candidates,
                 campaign_id,
-                hook_templates=hook_templates,
+                hook_templates=effective_hooks,
             )
-            if blocked_keywords:
+            if effective_blocked:
                 prompt = (
-                    f"EXCLUDED KEYWORDS (never select clips mentioning): {', '.join(blocked_keywords)}\n"
+                    f"EXCLUDED KEYWORDS (never select clips mentioning): {', '.join(effective_blocked)}\n"
                     + prompt
                 )
-            if hook_templates:
+            if effective_hooks:
                 prompt = (
-                    f"REQUIRED HOOK TEMPLATES (use one matching clip context): {', '.join(hook_templates)}\n"
+                    f"REQUIRED HOOK TEMPLATES (use one matching clip context): {', '.join(effective_hooks)}\n"
                     + prompt
                 )
             raw_text = call_gemini_api(prompt, resolved_key, model=model)
@@ -953,8 +1057,8 @@ def detect_candidates_with_fallback(
                 max_duration,
                 max_candidates,
                 campaign_id,
-                blocked_keywords=blocked_keywords,
-                hook_templates=hook_templates,
+                blocked_keywords=effective_blocked,
+                hook_templates=effective_hooks,
             )
             if selected:
                 return selected, "gemini", None
@@ -969,8 +1073,8 @@ def detect_candidates_with_fallback(
         max_duration,
         max_candidates,
         campaign_id,
-        blocked_keywords=blocked_keywords,
-        hook_templates=hook_templates,
+        blocked_keywords=effective_blocked,
+        hook_templates=effective_hooks,
     )
     return heuristic_candidates, "heuristic", fallback_reason
 

@@ -1,0 +1,169 @@
+schema_version: 1
+
+campaign:
+  id: boxabl-clipping
+  name: BOXABL
+  brand_name: BOXABL
+  agency: "Clip Farm"
+  marketplace: content-rewards
+  website: "https://www.boxabl.com/"
+  active: true
+
+source:
+  provider: youtube
+  official_sources_only: true
+  external_footage_allowed: false
+  approved_channel: "https://www.youtube.com/@BOXABL/videos"
+  recent_videos_only: true
+  approved_urls:
+    - "https://youtu.be/JbS_VhA0rRo?si=mcv8qG-AreMoaE2K"
+    - "https://youtu.be/8JMrfSFQdpo?si=0n_dm811sqljNSd1"
+    - "https://youtu.be/eS-fnedN2yI?si=tqePyWkrVdp89_fc"
+    - "https://youtu.be/uu5aORByttg?si=cP3o5NdR3vADAvYG"
+    - "https://youtu.be/0Cdqs2Q1Vis?si=gQaS5BDgScKJGDzv"
+    - "https://youtu.be/5Lo54Lx7MCU?si=v4MZZrD-1mg_hN-U"
+    - "https://youtu.be/KrahQlLAz44?si=urXWlv8wzQWWfajM"
+    - "https://youtu.be/3plLxp_7Jlo?si=KN7C9bbv7UqgQzAU"
+    - "https://youtu.be/IBV7eIH3Bdw?si=ckj0kxXGsdAePfIi"
+    - "https://youtu.be/b9erzF6LHKI?si=8r4LeXcUIxdVF8ou"
+    - "https://youtu.be/9ThVUNGj3To?si=cHsKwhmRlAiFHutM"
+    - "https://youtu.be/rUArr8SWyf8?si=bKM8XtJGUACiFi11"
+    - "https://youtu.be/Cz9cwL_fqTI?si=xV7KbTfE2yrSE4QI"
+
+platforms:
+  instagram:
+    enabled: true
+    handle: "@boxabl"
+  youtube:
+    enabled: true
+    handle: "@BOXABL"
+    channel_id: ""
+  tiktok:
+    enabled: true
+    handle: "@boxabl"
+
+content:
+  language: en
+  english_only: true
+  tone: punchy
+  one_clear_business_lesson: true
+  memes_allowed: false
+  clickbait_allowed: false
+  profanity_allowed: false
+  comments_allowed: false
+  split_screen_allowed: false
+  gameplay_or_sports_overlays_allowed: false
+  third_party_watermarks_allowed: false
+  exact_brand_spelling: "BOXABL"
+  compliance_note: "Always spell BOXABL in all caps, mention BOXABL Casita foldable home, tag @boxabl, and exclude Kanye West, stock/ticker, IPO, investment, or scam topics."
+  products:
+    - "BOXABL Casita (20x20 foldable home)"
+    - "BOXABL factory-built modular housing"
+  blocked_keywords:
+    - "kanye"
+    - "kanye west"
+    - "stock"
+    - "ticker"
+    - "share price"
+    - "invest"
+    - "ipo"
+    - "scam"
+    - "trash"
+    - "fake"
+    - "guaranteed cure"
+  hook_templates:
+    - "Inside the BOXABL Casita..."
+    - "How BOXABL unfolds a home..."
+    - "Look inside this BOXABL foldable home..."
+    - "Why the BOXABL Casita installs fast..."
+
+requirements:
+  minimum_tier1_audience_percent: 40
+  minimum_engagement_percent: 0.20
+  visible_likes_required: true
+  minimum_post_lifetime_days: 30
+  demographics_required: true
+  paid_boost_allowed: false
+
+caption:
+  language: en
+  style: short_punchy
+  brand_name: "BOXABL"
+  website: "https://www.boxabl.com/"
+  attribution_tag: "@boxabl"
+  required_caption_mention: "BOXABL Casita foldable home"
+  cta: "Explore the BOXABL Casita foldable home at boxabl.com (@boxabl)"
+  bio_text: "Folding factory-built Casita homes — clips & walkthroughs. Tagging @boxabl | boxabl.com"
+  caption_template: "Inside the BOXABL Casita — a 20x20 foldable home built in the factory. @boxabl #boxabl #casita #foldablehome #modularhomes #shorts #reels"
+  compliance_note: "Always spell BOXABL in all caps, mention BOXABL Casita foldable home, and tag @boxabl."
+  client_tags_required: true
+  required_client_tags:
+    - "@boxabl"
+  hashtags:
+    - "#boxabl"
+    - "#casita"
+    - "#foldablehome"
+    - "#modularhomes"
+    - "#shorts"
+    - "#reels"
+  required_hashtags:
+    - "#boxabl"
+    - "#casita"
+    - "#foldablehome"
+    - "#modularhomes"
+    - "#shorts"
+    - "#reels"
+  strip_urls: false
+  links_and_codes_in_bio_only: false
+  episode_cta_text: "Inside the BOXABL Casita foldable home — tag @boxabl | boxabl.com"
+  advertising_disclosure_text: "Official BOXABL Casita clip featuring @boxabl #ad"
+  episode_cta: confirmed
+  advertising_disclosure: confirmed
+
+submission:
+  method: content-rewards
+  method_confirmed: true
+  approval_required: true
+  draft_pre_approval_required: false
+  draft_pre_approved: true
+
+output:
+  width: 1080
+  height: 1920
+  fps: 30
+  video_codec: libx264
+  audio_codec: aac
+  min_duration_seconds: 15
+  minimum_duration_seconds: 15
+  maximum_duration_seconds: 60
+  clean_framing_only: true
+  split_screen_allowed: false
+  watermarks_allowed: false
+
+storage:
+  location: runner_temp
+  persistent_video_storage: false
+  cleanup_after_processing: true
+
+publishing:
+  enabled: true
+  live_publish_requires_workflow_confirmation: true
+  youtube_privacy_status: public
+  facebook_graph_api_version: ""
+  instagram_graph_api_version: "v22.0"
+  destinations:
+    youtube:
+      enabled: true
+      publisher_channel_id: "UC2_CND63-ZT9BSfbRfOUvaw"
+      note: Confirm the creator-owned channel ID before live uploads.
+    instagram:
+      enabled: true
+      note: Instagram Reels publishing enabled via Meta Graph API v22.0 after owner approval.
+    facebook:
+      enabled: false
+      note: Facebook is disabled unless explicitly authorized by the campaign brief.
+
+safety:
+  automatic_commenting: false
+  automatic_publishing: false
+  human_approval_required: true
