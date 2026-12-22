@@ -106,10 +106,7 @@ TOPIC_TERMS: dict[str, dict[str, float]] = {
         "wellness": 3.2, "health": 2.5,
         "diet": 2.5, "fasting": 3.5,
         "blood sugar": 4.0, "insulin": 3.8,
-        "paleo": 3.5, "tony rx": 4.5, "tonyrx": 4.5,
-        "telehealth": 4.2, "prescription": 4.0,
-        "preparedness": 4.0, "emergency kit": 4.5,
-        "travel kit": 4.2, "clinician": 3.8,
+        "paleo": 3.5,
     },
     "Home, modular construction, and BOXABL Casita": {
         "boxabl": 5.0, "boxabl casita": 5.0, "casita": 5.0,
@@ -137,8 +134,6 @@ STRONG_EVIDENCE = {
     "supplement", "supplements", "nutrition", "ingredients", "inflammation",
     "metabolism", "seed oils", "gut health", "minerals", "vitamins",
     "blood sugar", "insulin", "fasting", "paleo",
-    "tony rx", "tonyrx", "telehealth", "prescription",
-    "preparedness", "emergency kit", "travel kit", "clinician",
     "boxabl", "boxabl casita", "casita", "foldable home", "folding home",
     "modular home", "modular homes", "factory-built", "factory built",
     "prefab", "adu", "unfold", "20x20",
@@ -679,19 +674,7 @@ def build_gemini_prompt(
         lines.append(line)
         total_chars += len(line) + 1
 
-    if campaign_id == "tony-rx":
-        focus_instructions = (
-            "for Tony Rx (https://www.tonyrx.com/), portable personalized prescription preparedness kits.\n"
-            "Focus on clips that deliver punchy, engaging telehealth, travel/emergency preparedness, or health insights.\n"
-            "Product catalog context: Tony Passport ($289.95), Cold, Flu & COVID Kit ($289.95), "
-            "Back to College Kit ($289.95), UTI Kit ($99.95), Cruise Kit ($99.95), Dental Kit ($99.95).\n"
-            "CTA context: Explore prescription preparedness kits at tonyrx.com.\n"
-            "Target hashtags: #tonyrx #travelpreparedness #emergencykit #telehealth #health #shorts #reels.\n"
-            "COMPLIANCE RULE: Prescription requires a medical evaluation and clinician approval. "
-            "Do not make guaranteed medical outcome claims.\n"
-            "Avoid clickbait, profanity, overlapping clips, or any legacy non-Tony-Rx brand references.\n"
-        )
-    elif campaign_id == "boxabl-clipping":
+    if campaign_id == "boxabl-clipping":
         focus_instructions = (
             "for BOXABL (https://www.boxabl.com/, agency: Clip Farm), showcasing the BOXABL Casita foldable home.\n"
             "EXACT SPELLING RULE: Always spell BOXABL in all caps as 'BOXABL' in titles, hooks, and captions.\n"
@@ -1102,7 +1085,7 @@ def main() -> int:
     parser.add_argument("--min-duration", type=float, default=None)
     parser.add_argument("--max-duration", type=float, default=None)
     parser.add_argument("--max-candidates", type=int, default=12)
-    parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "tony-rx"))
+    parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "boxabl-clipping"))
     parser.add_argument("--campaign-file", type=Path, default=None)
     parser.add_argument("--source-url", default="")
     parser.add_argument("--source-provider", default="")
@@ -1125,11 +1108,13 @@ def main() -> int:
     source_url = ""
     source_provider = ""
     source_sha256 = ""
+    dropbox_secret_used = ""
     try:
         metadata, segments = load_segments(transcript_path)
         source_url = args.source_url.strip() or str(metadata.get("source_url") or "").strip()
         source_provider = args.source_provider.strip() or str(metadata.get("source_provider") or "").strip()
         source_sha256 = str(metadata.get("source_sha256") or "").strip()
+        dropbox_secret_used = str(metadata.get("dropbox_secret_used") or "").strip()
         provenance_issues = validate_source_and_campaign(
             campaign_id=args.campaign_id,
             declared_campaign_id=str(metadata.get("campaign_id") or "").strip(),
@@ -1137,6 +1122,7 @@ def main() -> int:
             source_provider=source_provider,
             source_url=source_url,
             source_file=str(metadata.get("source_file") or "").strip(),
+            dropbox_secret_used=dropbox_secret_used,
             source_policy=source_policy,
         )
         if provenance_issues:
@@ -1166,6 +1152,8 @@ def main() -> int:
                 cand["source_provider"] = source_provider
             if source_sha256:
                 cand["source_sha256"] = source_sha256
+            if dropbox_secret_used:
+                cand["dropbox_secret_used"] = dropbox_secret_used
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -1184,6 +1172,7 @@ def main() -> int:
         "source_campaign_id": args.campaign_id,
         "source_file": metadata.get("source_file", transcript_path.name),
         "source_provider": source_provider,
+        "dropbox_secret_used": dropbox_secret_used,
         "source_url": source_url,
         "source_sha256": source_sha256,
         "transcript_model": metadata.get("model", "unknown"),

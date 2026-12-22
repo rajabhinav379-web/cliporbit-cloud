@@ -117,36 +117,38 @@ class SantaCruzConfigFileTests(unittest.TestCase):
         self.assertIn("santacruzpaleo.com", text)
         self.assertIn("VC10", text)
 
-    def test_workflows_default_to_tony_rx_with_ist_crons(self):
+    def test_workflows_default_to_boxabl_clipping_with_ist_crons(self):
         pipe_text = (ROOT / ".github" / "workflows" / "cliporbit-pipeline.yml").read_text(encoding="utf-8")
-        self.assertIn("default: tony-rx", pipe_text)
-        self.assertIn("|| 'tony-rx'", pipe_text)
+        self.assertIn("default: boxabl-clipping", pipe_text)
+        self.assertIn("|| 'boxabl-clipping'", pipe_text)
         self.assertNotIn("schedule:", pipe_text)
         self.assertNotIn("cron:", pipe_text)
 
         pub_text = (ROOT / ".github" / "workflows" / "cliporbit-publish.yml").read_text(encoding="utf-8")
-        self.assertIn("default: tony-rx", pub_text)
-        self.assertIn("|| 'tony-rx'", pub_text)
+        self.assertIn("default: boxabl-clipping", pub_text)
+        self.assertIn("|| 'boxabl-clipping'", pub_text)
         self.assertIn('cron: "20 14 * * *"', pub_text)
         self.assertNotIn('cron: "0 14 * * *"', pub_text)
         self.assertNotIn('cron: "0 15 * * *"', pub_text)
         self.assertNotIn('cron: "30 16 * * *"', pub_text)
 
         dl_text = (ROOT / ".github" / "workflows" / "first-press-download.yml").read_text(encoding="utf-8")
-        self.assertIn("default: tony-rx", dl_text)
-        self.assertIn("|| 'tony-rx'", dl_text)
+        self.assertIn("default: boxabl-clipping", dl_text)
+        self.assertIn("|| 'boxabl-clipping'", dl_text)
         self.assertIn('cron: "30 13 * * *"', dl_text)
         self.assertNotIn('cron: "30 14 * * *"', dl_text)
         self.assertNotIn('cron: "0 16 * * *"', dl_text)
         self.assertNotIn("FIRST_PRESS_DROPBOX_URL", dl_text)
-        self.assertIn("TONY_RX_DROPBOX_URL", dl_text)
+        self.assertNotIn("TONY_RX_DROPBOX_URL", dl_text)
+        self.assertIn("BOXABL_DROPBOX_URL", dl_text)
         self.assertIn("SANTA_CRUZ_DROPBOX_URL", dl_text)
         self.assertIn("DROPBOX_FOLDER_URL", dl_text)
         self.assertIn("engine/dropbox_fallback.py", dl_text)
 
         ci_text = (ROOT / ".github" / "workflows" / "cliporbit-ci.yml").read_text(encoding="utf-8")
-        self.assertIn("CAMPAIGN_ID: tony-rx", ci_text)
+        self.assertIn("CAMPAIGN_ID: boxabl-clipping", ci_text)
         self.assertNotIn("first-press", ci_text)
+        self.assertNotIn("tony-rx", ci_text)
 
         for legacy_rel in (
             "campaigns/first-press.yaml",
@@ -154,6 +156,10 @@ class SantaCruzConfigFileTests(unittest.TestCase):
             "campaigns/first-press-candidates.json",
             "approvals/first-press.json",
             "publishing/first-press.json",
+            "campaigns/tony-rx.yaml",
+            "campaigns/tony-rx-eligibility.json",
+            "approvals/tony-rx.json",
+            "publishing/tony-rx.json",
         ):
             self.assertFalse((ROOT / legacy_rel).exists(), f"Legacy file should be removed: {legacy_rel}")
 

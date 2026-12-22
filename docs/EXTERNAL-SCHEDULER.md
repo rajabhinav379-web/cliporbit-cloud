@@ -22,8 +22,8 @@ Create a fine-grained GitHub Personal Access Token (`Actions: Read and write` fo
 Test locally first without triggering anything:
 
 ```bash
-python3 engine/dispatch_workflows.py --workflow download --campaign tony-rx --dry-run
-python3 engine/dispatch_workflows.py --workflow publish --campaign tony-rx --publish-live --dry-run
+python3 engine/dispatch_workflows.py --workflow download --campaign boxabl-clipping --dry-run
+python3 engine/dispatch_workflows.py --workflow publish --campaign boxabl-clipping --publish-live --dry-run
 ```
 
 ### 7:00 PM IST Daily Review Dispatch (`~/Library/LaunchAgents/com.cliporbit.download.plist`)
@@ -39,7 +39,7 @@ python3 engine/dispatch_workflows.py --workflow publish --campaign tony-rx --pub
     <string>/usr/bin/python3</string>
     <string>/Users/abhinavraj/Projects/cliporbit-cloud/engine/dispatch_workflows.py</string>
     <string>--workflow</string><string>download</string>
-    <string>--campaign</string><string>tony-rx</string>
+    <string>--campaign</string><string>boxabl-clipping</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -61,7 +61,7 @@ python3 engine/dispatch_workflows.py --workflow publish --campaign tony-rx --pub
 Use the same plist layout with `Label` = `com.cliporbit.publish`, `Hour` = `19`, `Minute` = `50`, and arguments:
 
 ```text
---workflow publish --campaign tony-rx --platforms youtube,instagram --publish-live
+--workflow publish --campaign boxabl-clipping --platforms youtube,instagram --publish-live
 ```
 
 Load both schedules:
@@ -79,10 +79,10 @@ If your Mac is asleep at 7:00 PM IST, configure two HTTP `POST` jobs in `Asia/Ko
 
 - **7:00 PM IST (`0 19 * * *` IST)** — `https://api.github.com/repos/rajabhinav379-web/cliporbit-cloud/actions/workflows/first-press-download.yml/dispatches`
   - Headers: `Authorization: Bearer <GITHUB_PAT>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `Content-Type: application/json`
-  - Body: `{"ref":"main","inputs":{"campaign_id":"tony-rx"}}`
+  - Body: `{"ref":"main","inputs":{"campaign_id":"boxabl-clipping"}}`
 - **7:50 PM IST (`50 19 * * *` IST)** — `https://api.github.com/repos/rajabhinav379-web/cliporbit-cloud/actions/workflows/cliporbit-publish.yml/dispatches`
   - Same headers
-  - Body: `{"ref":"main","inputs":{"campaign_id":"tony-rx","platforms":"youtube,instagram","publish_live":"true"}}`
+  - Body: `{"ref":"main","inputs":{"campaign_id":"boxabl-clipping","platforms":"youtube,instagram","publish_live":"true"}}`
 
 ---
 
@@ -92,5 +92,5 @@ If your Mac is asleep at 7:00 PM IST, configure two HTTP `POST` jobs in `Asia/Ko
 2. **Verify no webhook is active** (read-only check):
    `curl -s "https://api.github.com/...` — or Telegram Bot API `getWebhookInfo` (url should be empty `""`).
 3. **Why `"No pending Telegram approval updates."` appears**:
-   - Either the button click already ran through an earlier `cliporbit-publish.yml` sync (check `approvals/tony-rx.json` -> `decisions_by_run[<run_id>]`), OR the click happened >24 hours ago (Telegram expires unpolled updates after 24h), OR another poller consumed `offset`.
-   - `sync_telegram_approvals.py` now reconciles `approvals/tony-rx.json` with `origin/main` even when `getUpdates` is empty, paginates up to 100 updates per page without losing later pages, and deduplicates callbacks idempotently by `(chat_id, message_id, callback_query_id)`.
+   - Either the button click already ran through an earlier `cliporbit-publish.yml` sync (check `approvals/boxabl-clipping.json` -> `decisions_by_run[<run_id>]`), OR the click happened >24 hours ago (Telegram expires unpolled updates after 24h), OR another poller consumed `offset`.
+   - `sync_telegram_approvals.py` now reconciles `approvals/boxabl-clipping.json` with `origin/main` even when `getUpdates` is empty, paginates up to 100 updates per page without losing later pages, and deduplicates callbacks idempotently by `(chat_id, message_id, callback_query_id)`.

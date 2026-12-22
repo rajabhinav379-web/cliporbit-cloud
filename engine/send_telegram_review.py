@@ -34,15 +34,6 @@ MAX_CAPTION_CHARS = 1024
 MAX_MESSAGE_CHARS = 4096
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
-TONY_RX_REVIEW_DEFAULTS = {
-    "cta": "Explore prescription preparedness kits at tonyrx.com",
-    "hashtags": "#tonyrx #travelpreparedness #emergencykit #telehealth #health #shorts #reels",
-    "compliance_note": (
-        "Prescription requires a medical evaluation and clinician approval. "
-        "Do not make guaranteed medical outcome claims."
-    ),
-}
-
 BOXABL_CLIPPING_REVIEW_DEFAULTS = {
     "cta": "Inside the BOXABL Casita foldable home — tag @boxabl | boxabl.com",
     "hashtags": "#boxabl #casita #foldablehome #modularhomes #shorts #reels",
@@ -207,11 +198,7 @@ def build_clip_caption(clip: dict[str, Any], campaign_id: str, run_id: str) -> s
         lines.append(f"Hook: {hook}")
     if notes:
         lines.append("Notes: " + "; ".join(notes))
-    if campaign_lower == "tony-rx":
-        lines.append(f"CTA: {TONY_RX_REVIEW_DEFAULTS['cta']}")
-        lines.append(f"Tags: {TONY_RX_REVIEW_DEFAULTS['hashtags']}")
-        lines.append(f"Compliance: {TONY_RX_REVIEW_DEFAULTS['compliance_note']}")
-    elif campaign_lower == "boxabl-clipping":
+    if campaign_lower == "boxabl-clipping":
         lines.append(f"CTA: {BOXABL_CLIPPING_REVIEW_DEFAULTS['cta']}")
         lines.append(f"Tags: {BOXABL_CLIPPING_REVIEW_DEFAULTS['hashtags']}")
         lines.append(f"Compliance: {BOXABL_CLIPPING_REVIEW_DEFAULTS['compliance_note']}")
@@ -391,6 +378,7 @@ def validate_package_for_campaign(
     manifest_src_provider = str(manifest.get("source_provider") or "").strip()
     manifest_src_file = str(manifest.get("source_file") or "").strip()
     manifest_src_cid = str(manifest.get("source_campaign_id") or "").strip()
+    manifest_dbx_secret = str(manifest.get("dropbox_secret_used") or "").strip()
 
     issues = validate_source_and_campaign(
         campaign_id=resolved,
@@ -399,6 +387,7 @@ def validate_package_for_campaign(
         source_provider=manifest_src_provider,
         source_url=manifest_src_url,
         source_file=manifest_src_file,
+        dropbox_secret_used=manifest_dbx_secret,
         source_policy=source_policy,
     )
     for clip in clips:
@@ -418,6 +407,7 @@ def validate_package_for_campaign(
                     str(clip.get("transcript_excerpt") or ""),
                 ]
             ),
+            dropbox_secret_used=str(clip.get("dropbox_secret_used") or manifest_dbx_secret).strip(),
             source_policy=source_policy,
         )
         issues.extend(clip_issues)
@@ -476,9 +466,7 @@ def send_package_to_telegram(
         summary_lines.append(f"Run ID: {resolved_run}")
     if run_url:
         summary_lines.append(f"Logs: {run_url}")
-    if resolved_campaign.strip().lower() == "tony-rx":
-        summary_lines.append(f"Brand: Tony Rx (tonyrx.com) | {TONY_RX_REVIEW_DEFAULTS['compliance_note']}")
-    elif resolved_campaign.strip().lower() == "boxabl-clipping":
+    if resolved_campaign.strip().lower() == "boxabl-clipping":
         summary_lines.append(
             f"Brand: BOXABL (boxabl.com, @boxabl) | {BOXABL_CLIPPING_REVIEW_DEFAULTS['compliance_note']}"
         )

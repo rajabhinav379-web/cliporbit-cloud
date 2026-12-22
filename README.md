@@ -25,5 +25,5 @@ Authorized Dropbox source → FFprobe/FFmpeg → faster-whisper transcript → b
 python -m pip install 'PyYAML>=6.0,<7'
 python -m py_compile engine/*.py
 python -m unittest discover -s tests -v
-CAMPAIGN_ID=tony-rx python engine/validate_campaign.py
+CAMPAIGN_ID=boxabl-clipping python engine/validate_campaign.py
 ```

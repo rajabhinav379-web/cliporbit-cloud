@@ -15,6 +15,7 @@ source:
   external_footage_allowed: false
   approved_channel: "https://www.youtube.com/@BOXABL/videos"
   recent_videos_only: true
+  dropbox_fallback_secret: BOXABL_DROPBOX_URL
   approved_urls:
     - "https://youtu.be/JbS_VhA0rRo?si=mcv8qG-AreMoaE2K"
     - "https://youtu.be/8JMrfSFQdpo?si=0n_dm811sqljNSd1"

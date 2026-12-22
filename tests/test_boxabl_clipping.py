@@ -210,19 +210,29 @@ class BoxablConfigAndValidationTests(unittest.TestCase):
         self.assertEqual(json.loads(approvals_path.read_text(encoding="utf-8"))["campaign_id"], "boxabl-clipping")
         self.assertEqual(json.loads(publishing_path.read_text(encoding="utf-8"))["campaign_id"], "boxabl-clipping")
 
-    def test_validate_campaign_passes_for_boxabl_and_keeps_tony_rx_defaults(self):
+    def test_validate_campaign_passes_for_boxabl_and_defaults_to_boxabl_clipping(self):
         dl_text = (ROOT / ".github" / "workflows" / "first-press-download.yml").read_text(encoding="utf-8")
         pub_text = (ROOT / ".github" / "workflows" / "cliporbit-publish.yml").read_text(encoding="utf-8")
-        self.assertIn("default: tony-rx", dl_text)
+        self.assertIn("default: boxabl-clipping", dl_text)
         self.assertIn('cron: "30 13 * * *"', dl_text)
-        self.assertIn("default: tony-rx", pub_text)
+        self.assertIn("default: boxabl-clipping", pub_text)
         self.assertIn('cron: "20 14 * * *"', pub_text)
+
+        for rel in (
+            "engine/validate_campaign.py",
+            "engine/detect_moments.py",
+            "engine/render_candidates.py",
+            "engine/sync_telegram_approvals.py",
+            "engine/dispatch_workflows.py",
+        ):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn('"boxabl-clipping"', src, f"{rel} should default to boxabl-clipping")
 
         cfg = _boxabl_campaign_dict()
         fake_yaml = types.SimpleNamespace(safe_load=lambda _: cfg, YAMLError=ValueError)
         stdout = io.StringIO()
         with patch.object(validator, "yaml", fake_yaml), patch.dict(
-            os.environ, {"CAMPAIGN_ID": "boxabl-clipping"}, clear=True
+            os.environ, {}, clear=True
         ), redirect_stdout(stdout):
             validator.main()
         out = stdout.getvalue()
@@ -447,7 +457,7 @@ class BoxablPublishAndGuardTests(unittest.TestCase):
 
             return rc, json.loads(report_path.read_text(encoding="utf-8")), calls
 
-    def test_boxabl_allows_live_publish_without_tony_rx_pre_approval_guard(self):
+    def test_boxabl_allows_live_publish_without_pre_approval_guard(self):
         rc, report, calls = self._run_boxabl_publish(
             transcript_excerpt="Inside the BOXABL Casita foldable home built in the factory.",
             publish_live=True,
@@ -457,9 +467,13 @@ class BoxablPublishAndGuardTests(unittest.TestCase):
         self.assertFalse(report["blocked"])
         self.assertIn("upload_youtube", calls)
 
-        # Verify tony-rx remains strictly guarded
-        self.assertTrue(publisher.requires_draft_pre_approval({"campaign": {"id": "tony-rx"}}))
+        # Verify schema-driven draft pre-approval guard stays disabled for boxabl-clipping
         self.assertFalse(publisher.requires_draft_pre_approval({"campaign": {"id": "boxabl-clipping"}}))
+        self.assertTrue(
+            publisher.requires_draft_pre_approval(
+                {"campaign": {"id": "gated-campaign"}, "submission": {"draft_pre_approval_required": True}}
+            )
+        )
 
     def test_boxabl_publish_blocks_kanye_and_stock_ticker_keywords(self):
         for bad_text in (
@@ -479,23 +493,95 @@ class BoxablPublishAndGuardTests(unittest.TestCase):
 
 
 class BoxablCrossCampaignIsolationTests(unittest.TestCase):
-    def test_dropbox_fallback_blocks_santa_cruz_leak_into_boxabl_clipping(self):
+    def test_option_a_boxabl_dropbox_fallback_uses_boxabl_secret_and_blocks_santa_cruz(self):
         with tempfile.TemporaryDirectory() as td:
             out_mp4 = Path(td) / "boxabl-source.mp4"
-            env = {
+            prov_path = Path(td) / "source-provenance.json"
+            prov_path.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "boxabl-clipping",
+                        "source_campaign_id": "boxabl-clipping",
+                        "run_id": "70000000099",
+                        "source_provider": "youtube",
+                        "source_url": "https://youtu.be/JbS_VhA0rRo",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. With only SANTA_CRUZ_DROPBOX_URL / DROPBOX_FOLDER_URL set, boxabl-clipping refuses fallback
+            env_foreign = {
                 "SANTA_CRUZ_DROPBOX_URL": "https://www.dropbox.com/s/scsecret/santa-cruz.zip?dl=0",
-                "TONY_RX_DROPBOX_URL": "https://www.dropbox.com/s/trsecret/tony-rx.mp4?dl=0",
                 "DROPBOX_FOLDER_URL": "https://www.dropbox.com/s/generic/folder.zip?dl=0",
             }
-            with patch.dict(os.environ, env, clear=True), patch.object(
+            with patch.dict(os.environ, env_foreign, clear=True), patch.object(
                 dropbox_fallback, "download_file"
             ) as mock_dl:
                 with self.assertRaises(RuntimeError) as ctx:
                     dropbox_fallback.run_fallback(out_mp4, campaign_id="boxabl-clipping")
-            self.assertIn("cross-campaign", str(ctx.exception).lower())
+            self.assertIn("BOXABL_DROPBOX_URL", str(ctx.exception))
             mock_dl.assert_not_called()
 
-            # Even if ZIP payload is explicitly handed to process_downloaded_payload, reject santa-cruz media
+            # 2. When BOXABL_DROPBOX_URL is set alongside SANTA_CRUZ_DROPBOX_URL, Option A uses ONLY BOXABL_DROPBOX_URL
+            downloaded_urls: list[str] = []
+
+            def fake_download(url, dest, secrets, max_bytes=dropbox_fallback.MAX_DOWNLOAD_BYTES):
+                downloaded_urls.append(url)
+                dest.write_bytes(b"\x00\x00\x00\x18ftypmp42boxabl")
+                return 22
+
+            env_both = {
+                "BOXABL_DROPBOX_URL": "https://www.dropbox.com/s/boxablkey/boxabl-casita.mp4?dl=0",
+                "SANTA_CRUZ_DROPBOX_URL": "https://www.dropbox.com/s/scsecret/santa-cruz.zip?dl=0",
+            }
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env_both, clear=True), patch.object(
+                dropbox_fallback, "download_file", side_effect=fake_download
+            ), redirect_stdout(stdout):
+                mode = dropbox_fallback.run_fallback(
+                    out_mp4,
+                    campaign_id="boxabl-clipping",
+                    provenance_file=prov_path,
+                )
+            self.assertEqual(mode, "direct_mp4")
+            self.assertTrue(out_mp4.is_file())
+            self.assertEqual(len(downloaded_urls), 1)
+            self.assertIn("boxablkey", downloaded_urls[0])
+            self.assertNotIn("scsecret", downloaded_urls[0])
+            self.assertNotIn("boxablkey", stdout.getvalue())
+
+            updated_prov = json.loads(prov_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_prov["source_provider"], "dropbox_fallback")
+            self.assertEqual(updated_prov["dropbox_secret_used"], "BOXABL_DROPBOX_URL")
+
+            # Provenance passes Pre-Telegram isolation check cleanly
+            pkg = Path(td) / "pkg"
+            (pkg / "videos").mkdir(parents=True)
+            (pkg / "videos" / "CO-BOXABL-CLIPPING-001.mp4").write_bytes(b"mp4")
+            manifest = {
+                "campaign_id": "boxabl-clipping",
+                "source_campaign_id": "boxabl-clipping",
+                "source_run_id": "70000000099",
+                "source_provider": updated_prov["source_provider"],
+                "dropbox_secret_used": updated_prov["dropbox_secret_used"],
+                "source_url": updated_prov["source_url"],
+                "clips": [
+                    {
+                        "candidate_id": "CO-BOXABL-CLIPPING-001",
+                        "title": "Inside the BOXABL Casita",
+                        "transcript_excerpt": "Factory built foldable home.",
+                        "video_path": "videos/CO-BOXABL-CLIPPING-001.mp4",
+                    }
+                ],
+            }
+            (pkg / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            resolved = tg_review.validate_package_for_campaign(
+                manifest, manifest["clips"], "boxabl-clipping"
+            )
+            self.assertEqual(resolved, "boxabl-clipping")
+
+            # 3. Even if BOXABL_DROPBOX_URL returns a ZIP with santa-cruz-source-video.mp4, reject it
             zip_path = Path(td) / "leak.zip"
             with zipfile.ZipFile(zip_path, "w") as zf:
                 zf.writestr("santa-cruz-source-video.mp4", b"santa-cruz-video")
@@ -687,11 +773,6 @@ class BoxablCrossCampaignIsolationTests(unittest.TestCase):
                             "created_at": "2026-12-22T15:00:00Z",
                         },
                         {
-                            "name": "cliporbit-review-package-tony-rx-900",
-                            "expired": False,
-                            "created_at": "2026-12-22T14:00:00Z",
-                        },
-                        {
                             "name": "cliporbit-review-package-boxabl-clipping-800",
                             "expired": False,
                             "created_at": "2026-12-22T13:00:00Z",
@@ -708,26 +789,28 @@ class BoxablCrossCampaignIsolationTests(unittest.TestCase):
                 boxabl_art,
                 {"run_id": "800", "artifact_name": "cliporbit-review-package-boxabl-clipping-800"},
             )
-            tony_art = tg_sync.find_latest_review_package_artifact(
-                "owner/repo", "tok", campaign_id="tony-rx"
+            santa_art = tg_sync.find_latest_review_package_artifact(
+                "owner/repo", "tok", campaign_id="santa-cruz"
             )
             self.assertEqual(
-                tony_art,
-                {"run_id": "900", "artifact_name": "cliporbit-review-package-tony-rx-900"},
+                santa_art,
+                {"run_id": "950", "artifact_name": "cliporbit-review-package-santa-cruz-950"},
             )
 
     def test_workflows_namespace_paths_artifacts_and_preserve_crons(self):
         dl_text = (ROOT / ".github" / "workflows" / "first-press-download.yml").read_text(encoding="utf-8")
         self.assertIn('cron: "30 13 * * *"', dl_text)
-        self.assertIn("default: tony-rx", dl_text)
+        self.assertIn("default: boxabl-clipping", dl_text)
         self.assertIn("/tmp/cliporbit/{campaign_id}/{run_id}", dl_text)
         self.assertIn("cliporbit-review-package-${{ env.CAMPAIGN_ID }}-${{ github.run_id }}", dl_text)
         self.assertIn("cliporbit-analysis-${{ env.CAMPAIGN_ID }}-${{ github.run_id }}", dl_text)
-        self.assertIn('if [ "$CAMPAIGN_ID" = "tony-rx" ] || [ "$CAMPAIGN_ID" = "santa-cruz" ]', dl_text)
+        self.assertIn('if [ "$CAMPAIGN_ID" = "boxabl-clipping" ] || [ "$CAMPAIGN_ID" = "santa-cruz" ]', dl_text)
+        self.assertIn("BOXABL_DROPBOX_URL", dl_text)
+        self.assertNotIn("TONY_RX_DROPBOX_URL", dl_text)
 
         pub_text = (ROOT / ".github" / "workflows" / "cliporbit-publish.yml").read_text(encoding="utf-8")
         self.assertIn('cron: "20 14 * * *"', pub_text)
-        self.assertIn("default: tony-rx", pub_text)
+        self.assertIn("default: boxabl-clipping", pub_text)
         self.assertIn("review-package/${CAMPAIGN_ID}/${RUN_ID}", pub_text)
         self.assertIn("--resolve-artifact-json", pub_text)
         self.assertIn("draft_pre_approved:", pub_text)

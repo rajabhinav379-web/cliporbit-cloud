@@ -10,7 +10,6 @@ from typing import Any
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
 _KNOWN_CAMPAIGN_PREFIXES: dict[str, str] = {
-    "tony-rx": "CO-TONY-RX-",
     "santa-cruz": "CO-SANTA-CRUZ-",
     "boxabl-clipping": "CO-BOXABL-CLIPPING-",
     "first-press": "CO-FIRST-PRESS-",
@@ -22,20 +21,16 @@ _FOREIGN_LEAK_PATTERNS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ("santacruz reference", re.compile(r"(?i)santacruz(?:paleo)?")),
         ("VC10 promo code", re.compile(r"(?i)\bVC10\b")),
         ("vitaclips hashtag", re.compile(r"(?i)#vitaclips\b")),
-        ("tony-rx source/brand", re.compile(r"(?i)\btony[\s_-]*rx\b|tonyrx\.com")),
         ("first-press campaign", re.compile(r"(?i)\bfirst[\s_-]*press\b")),
-    ),
-    "tony-rx": (
-        ("santa-cruz source file", re.compile(r"(?i)santa[\s_-]*cruz[\s_-]*source")),
-        ("santacruzpaleo domain", re.compile(r"(?i)santacruzpaleo\.com")),
-        ("VC10 promo code", re.compile(r"(?i)\bVC10\b")),
-        ("vitaclips hashtag", re.compile(r"(?i)#vitaclips\b")),
-        ("boxabl brand/handle", re.compile(r"(?i)(?:@boxabl|#boxabl|boxabl\.com)")),
     ),
     "santa-cruz": (
         ("boxabl brand/handle", re.compile(r"(?i)(?:@boxabl|#boxabl|boxabl\.com)")),
-        ("tonyrx brand/handle", re.compile(r"(?i)(?:#tonyrx|tonyrx\.com)")),
     ),
+}
+
+_CAMPAIGN_ALLOWED_FALLBACK_SECRETS: dict[str, str] = {
+    "boxabl-clipping": "BOXABL_DROPBOX_URL",
+    "santa-cruz": "SANTA_CRUZ_DROPBOX_URL",
 }
 
 _FOREIGN_VIDEO_IDS: dict[str, set[str]] = {
@@ -84,6 +79,7 @@ def _parse_source_block_fallback(yaml_text: str) -> dict[str, Any]:
     provider = ""
     approved_channel = ""
     secret_name = ""
+    dropbox_fallback_secret = ""
     approved_urls: list[str] = []
 
     for line in yaml_text.splitlines():
@@ -110,6 +106,8 @@ def _parse_source_block_fallback(yaml_text: str) -> dict[str, Any]:
                 approved_channel = stripped.split(":", 1)[1].strip().strip('"').strip("'")
             elif stripped.startswith("secret_name:"):
                 secret_name = stripped.split(":", 1)[1].strip().strip('"').strip("'")
+            elif stripped.startswith("dropbox_fallback_secret:"):
+                dropbox_fallback_secret = stripped.split(":", 1)[1].strip().strip('"').strip("'")
             elif stripped.startswith("approved_urls:"):
                 rest = stripped.split(":", 1)[1].strip()
                 if rest == "[]":
@@ -121,6 +119,7 @@ def _parse_source_block_fallback(yaml_text: str) -> dict[str, Any]:
         "approved_channel": approved_channel,
         "approved_urls": approved_urls,
         "secret_name": secret_name,
+        "dropbox_fallback_secret": dropbox_fallback_secret,
     }
 
 
@@ -146,6 +145,7 @@ def load_campaign_source_policy(
             "approved_channel": str(src.get("approved_channel") or "").strip(),
             "approved_urls": [str(u).strip() for u in (src.get("approved_urls") or []) if str(u).strip()],
             "secret_name": str(src.get("secret_name") or "").strip(),
+            "dropbox_fallback_secret": str(src.get("dropbox_fallback_secret") or "").strip(),
         }
     except ImportError:
         return _parse_source_block_fallback(text)
@@ -179,6 +179,7 @@ def detect_foreign_campaign_leak(
     source_provider: str = "",
     source_file: str = "",
     source_url: str = "",
+    dropbox_secret_used: str = "",
 ) -> str | None:
     """Detect cross-campaign media, URL, filename, or transcript leaks for `campaign_id`."""
     cid = str(campaign_id or "").strip().lower()
@@ -186,8 +187,12 @@ def detect_foreign_campaign_leak(
         return None
 
     provider = str(source_provider or "").strip().lower()
-    if cid == "boxabl-clipping" and provider == "dropbox":
-        return "cross-campaign Dropbox source is not allowed for YouTube-only campaign 'boxabl-clipping'"
+    if cid == "boxabl-clipping" and provider in {"dropbox", "dropbox_fallback"}:
+        secret_used = str(dropbox_secret_used or "").strip()
+        if secret_used and secret_used != "BOXABL_DROPBOX_URL":
+            return f"cross-campaign Dropbox secret {secret_used!r} disallowed for 'boxabl-clipping'"
+        if provider == "dropbox" and not secret_used:
+            return "unverified raw Dropbox source is disallowed for 'boxabl-clipping' without BOXABL_DROPBOX_URL provenance"
 
     vid = extract_youtube_video_id(source_url)
     if vid and vid in _FOREIGN_VIDEO_IDS.get(cid, set()):
@@ -210,7 +215,7 @@ def validate_candidate_id_for_campaign(candidate_id: str, campaign_id: str) -> s
         return None
 
     expected = expected_candidate_prefix(cid)
-    if cid in {"boxabl-clipping", "santa-cruz", "tony-rx"} and not cand.startswith(expected):
+    if cid in {"boxabl-clipping", "santa-cruz"} and not cand.startswith(expected):
         return f"candidate_id {candidate_id!r} does not match expected prefix {expected!r} for campaign '{cid}'"
 
     for other_cid, other_prefix in _KNOWN_CAMPAIGN_PREFIXES.items():
@@ -229,6 +234,7 @@ def validate_source_and_campaign(
     source_url: str = "",
     source_file: str = "",
     text: str = "",
+    dropbox_secret_used: str = "",
     source_policy: dict[str, Any] | None = None,
 ) -> list[str]:
     """Validate campaign provenance, candidate prefix, approved source URL, and foreign leaks."""
@@ -252,9 +258,17 @@ def validate_source_and_campaign(
     policy = source_policy if source_policy is not None else load_campaign_source_policy(cid)
     approved_urls = list(policy.get("approved_urls") or [])
     policy_provider = str(policy.get("provider") or "").strip().lower()
+    allowed_fallback = str(policy.get("dropbox_fallback_secret") or _CAMPAIGN_ALLOWED_FALLBACK_SECRETS.get(cid, "")).strip()
     prov = str(source_provider or "").strip().lower()
-    if policy_provider == "youtube" and prov == "dropbox" and cid == "boxabl-clipping":
-        issues.append("Cross-campaign Dropbox fallback source is forbidden for 'boxabl-clipping'")
+    secret_used = str(dropbox_secret_used or "").strip()
+
+    if policy_provider == "youtube" and prov in {"dropbox", "dropbox_fallback"}:
+        if not allowed_fallback:
+            issues.append(f"Dropbox fallback source is forbidden for '{cid}'")
+        elif secret_used and secret_used != allowed_fallback:
+            issues.append(
+                f"Dropbox fallback secret {secret_used!r} does not match '{cid}' policy ({allowed_fallback!r})"
+            )
 
     url = str(source_url or "").strip()
     if url and approved_urls and not is_approved_youtube_url(url, approved_urls):
@@ -266,6 +280,7 @@ def validate_source_and_campaign(
         source_provider=prov,
         source_file=source_file,
         source_url=url,
+        dropbox_secret_used=secret_used,
     )
     if leak:
         issues.append(leak)

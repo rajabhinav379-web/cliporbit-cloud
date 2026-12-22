@@ -17,7 +17,7 @@ def is_number(x):
 def main():
     if yaml is None:
         fail("PyYAML is not installed.")
-    cid = os.getenv("CAMPAIGN_ID", "tony-rx").strip()
+    cid = os.getenv("CAMPAIGN_ID", "boxabl-clipping").strip()
     require(bool(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", cid)), "Invalid campaign ID")
     root = Path(__file__).resolve().parents[1]
     path = root / "campaigns" / f"{cid}.yaml"
@@ -42,6 +42,8 @@ def main():
         approved_channel = str(s.get("approved_channel") or "").strip()
         require(isinstance(approved_urls, list) and all(isinstance(u, str) and u.startswith("https://") for u in approved_urls), "Invalid YouTube approved_urls")
         require(bool(approved_urls) or approved_channel.startswith("https://"), "At least one approved YouTube URL or channel is required")
+        if "dropbox_fallback_secret" in s and s["dropbox_fallback_secret"]:
+            require(isinstance(s["dropbox_fallback_secret"], str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", s["dropbox_fallback_secret"]), "Invalid dropbox_fallback_secret name")
     else:
         fail(f"Unsupported source provider: {provider!r}")
     require(s.get("external_footage_allowed") is False, "External footage must remain disabled")

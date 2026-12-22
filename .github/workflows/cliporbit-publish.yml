@@ -8,7 +8,7 @@ on:
       campaign_id:
         description: Campaign ID
         required: true
-        default: tony-rx
+        default: boxabl-clipping
         type: string
       source_run_id:
         description: Processing workflow run ID (leave blank to auto-select latest completed package)
@@ -31,7 +31,7 @@ on:
         default: false
         type: boolean
       draft_pre_approved:
-        description: Confirm Content Rewards draft pre-approval before live posting (required for tony-rx)
+        description: Confirm Content Rewards draft pre-approval before live posting when required by campaign
         required: false
         default: false
         type: boolean
@@ -41,7 +41,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: cliporbit-publish-${{ inputs.campaign_id || 'tony-rx' }}
+  group: cliporbit-publish-${{ inputs.campaign_id || 'boxabl-clipping' }}
   cancel-in-progress: false
 
 jobs:
@@ -85,7 +85,7 @@ jobs:
       - name: Resolve source run ID
         id: resolve
         env:
-          CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'boxabl-clipping' }}
           INPUT_RUN_ID: ${{ inputs.source_run_id || '' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -144,13 +144,13 @@ jobs:
       - name: Validate campaign
         if: steps.resolve.outputs.has_package == 'true'
         env:
-          CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'boxabl-clipping' }}
         run: python engine/validate_campaign.py
 
       - name: Sync Telegram approvals and build publish plan
         if: steps.resolve.outputs.has_package == 'true'
         env:
-          CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'boxabl-clipping' }}
           PACKAGE_DIR: ${{ steps.resolve.outputs.package_dir }}
           PLATFORMS: ${{ inputs.platforms || 'youtube,instagram' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -174,7 +174,7 @@ jobs:
         if: steps.resolve.outputs.has_package == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
-          CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'boxabl-clipping' }}
           SOURCE_RUN_ID: ${{ steps.resolve.outputs.source_run_id }}
           PACKAGE_DIR: ${{ steps.resolve.outputs.package_dir }}
           CANDIDATE_IDS: ${{ inputs.candidate_ids || '' }}

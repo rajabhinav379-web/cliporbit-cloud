@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         help="GitHub repository in owner/repo format",
     )
     parser.add_argument("--ref", default="main", help="Git ref/branch to dispatch")
-    parser.add_argument("--campaign", default=os.getenv("CAMPAIGN_ID", "tony-rx"))
+    parser.add_argument("--campaign", default=os.getenv("CAMPAIGN_ID", "boxabl-clipping"))
     parser.add_argument("--platforms", default="youtube,instagram")
     parser.add_argument("--publish-live", action="store_true", help="Enable live uploads on publish dispatch")
     parser.add_argument("--source-run-id", default="", help="Optional review package run ID override")

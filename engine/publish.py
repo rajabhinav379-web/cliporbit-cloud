@@ -76,35 +76,6 @@ def ffprobe(path):
     a=next((x for x in d.get("streams",[]) if x.get("codec_type")=="audio"),None)
     return {"duration":float(d.get("format",{}).get("duration",0) or 0),"width":int(v.get("width",0) or 0),"height":int(v.get("height",0) or 0),"audio":bool(a)}
 
-TONY_RX_PROFILE: dict[str, Any] = {
-    "brand_name": "Tony Rx",
-    "website": "https://www.tonyrx.com/",
-    "cta": "Explore prescription preparedness kits at tonyrx.com",
-    "bio_text": (
-        "Don’t wait to get sick — portable prescription preparedness kits "
-        "personalized by a licensed clinician. Check tonyrx.com"
-    ),
-    "caption_template": (
-        "Don’t wait to get sick—get personalized prescription travel & emergency kits "
-        "before you need them. Explore Tony Rx at tonyrx.com. "
-        "#tonyrx #travelpreparedness #emergencykit #telehealth #health #shorts #reels"
-    ),
-    "hashtags": [
-        "#tonyrx",
-        "#travelpreparedness",
-        "#emergencykit",
-        "#telehealth",
-        "#health",
-        "#shorts",
-        "#reels",
-    ],
-    "compliance_note": (
-        "Prescription requires a medical evaluation and clinician approval. "
-        "Do not make guaranteed medical outcome claims."
-    ),
-    "disclosure_text": "Prescription requires a medical evaluation and clinician approval. #ad",
-}
-
 BOXABL_CLIPPING_PROFILE: dict[str, Any] = {
     "brand_name": "BOXABL",
     "website": "https://www.boxabl.com/",
@@ -154,44 +125,10 @@ def _normalize_boxabl_spelling(text: str) -> str:
         flags=re.IGNORECASE,
     )
 
-_LEGACY_SANTA_CRUZ_PATTERNS = (
-    re.compile(r"(?i)(?:https?://)?(?:www\.)?santacruzpaleo\.com(?:/\S*)?"),
-    re.compile(r"(?i)@santacruzmedicinals+\b"),
-    re.compile(r"(?i)#santacruz(?:medicinals)?\b"),
-    re.compile(r"(?i)#vitaclips\b"),
-    re.compile(r"(?i)\bVC10\b"),
-)
-
-
-def _strip_legacy_santa_cruz_branding(text: str) -> str:
-    out = str(text or "")
-    for pat in _LEGACY_SANTA_CRUZ_PATTERNS:
-        out = pat.sub("", out)
-    cleaned_lines = []
-    for line in out.splitlines():
-        compact = re.sub(r"[ \t]{2,}", " ", line).strip()
-        compact = re.sub(r"\s+([,.;!?])", r"\1", compact).strip()
-        if compact:
-            cleaned_lines.append(compact)
-    return "\n\n".join(cleaned_lines)
-
 
 def _campaign_caption_defaults(campaign: dict[str, Any]) -> dict[str, Any]:
     cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
     cap = dict(campaign.get("caption") or {})
-    if cid == "tony-rx":
-        merged = dict(cap)
-        merged.setdefault("cta", TONY_RX_PROFILE["cta"])
-        merged.setdefault("episode_cta_text", TONY_RX_PROFILE["cta"])
-        merged.setdefault("website", TONY_RX_PROFILE["website"])
-        merged.setdefault("caption_template", TONY_RX_PROFILE["caption_template"])
-        merged.setdefault("compliance_note", TONY_RX_PROFILE["compliance_note"])
-        merged.setdefault("advertising_disclosure_text", TONY_RX_PROFILE["disclosure_text"])
-        if not merged.get("required_hashtags"):
-            merged["required_hashtags"] = list(TONY_RX_PROFILE["hashtags"])
-        if not merged.get("hashtags"):
-            merged["hashtags"] = list(TONY_RX_PROFILE["hashtags"])
-        return merged
     if cid == "boxabl-clipping":
         merged = dict(cap)
         merged.setdefault("brand_name", BOXABL_CLIPPING_PROFILE["brand_name"])
@@ -220,9 +157,7 @@ def sanitize_caption(text: str, campaign: dict[str, Any]) -> str:
     cap = _campaign_caption_defaults(campaign)
     cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
     out = str(text or "")
-    if cid == "tony-rx":
-        out = _strip_legacy_santa_cruz_branding(out)
-    elif cid == "boxabl-clipping":
+    if cid == "boxabl-clipping":
         out = _normalize_boxabl_spelling(out)
     strip_urls = False if cid == "boxabl-clipping" else bool(cap.get("strip_urls") or cap.get("links_and_codes_in_bio_only"))
     blocked_domains = [str(d).strip() for d in (cap.get("blocked_domains") or []) if str(d).strip()]
@@ -324,12 +259,7 @@ def metadata(clip,campaign):
     excerpt=str(clip.get("transcript_excerpt","")).strip()
     if cap.get("style")=="short_punchy" and len(excerpt)>220:
         excerpt=excerpt[:217].rstrip()+"..."
-    if cid=="tony-rx":
-        lead=excerpt or str(cap.get("caption_template","")).strip()
-        cta=str(cap.get("episode_cta_text") or cap.get("cta") or "").strip()
-        disclosure=str(cap.get("advertising_disclosure_text") or cap.get("compliance_note") or "").strip()
-        pieces=[lead,cta,disclosure," ".join(map(str,cap.get("required_client_tags",[])))]
-    elif cid=="boxabl-clipping":
+    if cid=="boxabl-clipping":
         lead=excerpt or str(cap.get("caption_template","")).strip()
         mention=str(cap.get("required_caption_mention") or BOXABL_CLIPPING_PROFILE["required_caption_mention"]).strip()
         cta=str(cap.get("episode_cta_text") or cap.get("cta") or "").strip()
@@ -662,7 +592,7 @@ def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
         if t and t.lower() not in {h.lower() for h in hashtags}:
             hashtags.append(t)
 
-    if cid not in {"tony-rx", "boxabl-clipping"}:
+    if cid != "boxabl-clipping":
         raw_topics = list(clip.get("topic_tags") or [])
         if clip.get("primary_topic") and clip["primary_topic"] not in raw_topics:
             raw_topics.insert(0, clip["primary_topic"])
@@ -679,15 +609,11 @@ def instagram_caption(clip: dict[str, Any], campaign: dict[str, Any]) -> str:
         excerpt = excerpt[:217].rstrip() + "..."
 
     hook = str(clip.get("hook_idea") or clip.get("title") or "").strip()
-    if cid in {"tony-rx", "boxabl-clipping"} and not excerpt:
+    if cid == "boxabl-clipping" and not excerpt:
         excerpt = str(cap.get("caption_template") or "").strip()
 
     cta_line = str(cap.get("episode_cta_text") or cap.get("cta") or "").strip()
-    disclosure_line = (
-        str(cap.get("advertising_disclosure_text") or "").strip()
-        if cid == "boxabl-clipping"
-        else str(cap.get("advertising_disclosure_text") or cap.get("compliance_note") or "").strip()
-    )
+    disclosure_line = str(cap.get("advertising_disclosure_text") or "").strip()
     pieces = [hook, excerpt]
     if cid == "boxabl-clipping":
         mention = str(cap.get("required_caption_mention") or BOXABL_CLIPPING_PROFILE["required_caption_mention"]).strip()
@@ -981,11 +907,7 @@ def _resolve_approval_entry(approvals: dict[str, Any], candidate_id: str, run_id
 def requires_draft_pre_approval(campaign: dict[str, Any]) -> bool:
     """Return True when campaign requires draft pre-approval before live posting."""
     sub = campaign.get("submission") or {}
-    explicit = sub.get("draft_pre_approval_required")
-    if isinstance(explicit, bool):
-        return explicit
-    cid = str((campaign.get("campaign") or {}).get("id") or "").strip().lower()
-    return cid == "tony-rx"
+    return sub.get("draft_pre_approval_required") is True
 
 
 def is_draft_pre_approved(
@@ -1126,6 +1048,7 @@ def main():
       manifest_src_prov = str(manifest.get("source_provider") or "").strip()
       manifest_src_file = str(manifest.get("source_file") or "").strip()
       manifest_src_cid = str(manifest.get("source_campaign_id") or "").strip()
+      manifest_dbx_secret = str(manifest.get("dropbox_secret_used") or "").strip()
       issues.extend(validate_source_and_campaign(
         campaign_id=str(cid or ""),
         declared_campaign_id=str(manifest.get("campaign_id") or ""),
@@ -1133,6 +1056,7 @@ def main():
         source_provider=manifest_src_prov,
         source_url=manifest_src_url,
         source_file=manifest_src_file,
+        dropbox_secret_used=manifest_dbx_secret,
         source_policy=source_policy,
       ))
       for clip in selected:
@@ -1151,6 +1075,7 @@ def main():
             str(clip.get("hook_idea","")),
             str(clip.get("transcript_excerpt","")),
           ]),
+          dropbox_secret_used=str(clip.get("dropbox_secret_used") or manifest_dbx_secret),
           source_policy=source_policy,
         ))
         blocked_hit=_find_blocked_keyword(

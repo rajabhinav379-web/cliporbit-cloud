@@ -261,7 +261,8 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
     if not jpg.is_file() or not jpg.stat().st_size: raise RuntimeError("FFmpeg poster image missing or empty")
     return {"candidate_id":cid,"rank":c.get("rank"),"campaign_id":c.get("campaign_id",""),
         "source_campaign_id":c.get("source_campaign_id",""),"source_url":c.get("source_url",""),
-        "source_provider":c.get("source_provider",""),"source_sha256":c.get("source_sha256",""),
+        "source_provider":c.get("source_provider",""),"dropbox_secret_used":c.get("dropbox_secret_used",""),
+        "source_sha256":c.get("source_sha256",""),
         "title":c.get("title") or c.get("primary_topic") or cid,
         "hook_idea":c.get("hook_idea") or c.get("neutral_hook_idea",""),"primary_topic":c.get("primary_topic",""),
         "score":c.get("score"),"start_seconds":start,"end_seconds":end,"duration_seconds":round(actual,2),
@@ -289,7 +290,7 @@ def _campaign_duration_bounds(campaign_id):
 def main():
     p=argparse.ArgumentParser()
     for arg in ("video","transcript","candidates","output-dir"): p.add_argument("--"+arg,required=True,type=Path)
-    p.add_argument("--campaign-id",default=os.getenv("CAMPAIGN_ID","tony-rx")); p.add_argument("--width",type=int,default=1080)
+    p.add_argument("--campaign-id",default=os.getenv("CAMPAIGN_ID","boxabl-clipping")); p.add_argument("--width",type=int,default=1080)
     p.add_argument("--height",type=int,default=1920); p.add_argument("--fps",type=int,default=30); p.add_argument("--max-candidates",type=int,default=12)
     p.add_argument("--min-duration",type=float,default=None); p.add_argument("--max-duration",type=float,default=None)
     a=p.parse_args()
@@ -309,6 +310,7 @@ def main():
     src_url = str(report.get("source_url") or tr.get("source_url") or "").strip()
     src_provider = str(report.get("source_provider") or tr.get("source_provider") or "").strip()
     src_sha256 = str(report.get("source_sha256") or tr.get("source_sha256") or "").strip()
+    src_dbx_secret = str(report.get("dropbox_secret_used") or tr.get("dropbox_secret_used") or "").strip()
     src_policy = load_campaign_source_policy(a.campaign_id)
     prov_issues = validate_source_and_campaign(
         campaign_id=a.campaign_id,
@@ -317,6 +319,7 @@ def main():
         source_provider=src_provider,
         source_url=src_url,
         source_file=a.video.name,
+        dropbox_secret_used=src_dbx_secret,
         source_policy=src_policy,
     )
     if prov_issues:
@@ -335,6 +338,7 @@ def main():
                 source_url=str(c.get("source_url") or src_url).strip(),
                 source_file=a.video.name,
                 text=" ".join([str(c.get("title","")), str(c.get("hook_idea","")), str(c.get("transcript_excerpt",""))]),
+                dropbox_secret_used=str(c.get("dropbox_secret_used") or src_dbx_secret).strip(),
                 source_policy=src_policy,
             )
             if cand_issues:
@@ -345,13 +349,14 @@ def main():
             if src_url and not enriched.get("source_url"): enriched["source_url"] = src_url
             if src_provider and not enriched.get("source_provider"): enriched["source_provider"] = src_provider
             if src_sha256 and not enriched.get("source_sha256"): enriched["source_sha256"] = src_sha256
+            if src_dbx_secret and not enriched.get("dropbox_secret_used"): enriched["dropbox_secret_used"] = src_dbx_secret
             item=render(a.video,enriched,words,a.output_dir,duration,a.width,a.height,a.fps,min_dur,max_dur); clips.append(item)
             print(f"RENDERED {item['candidate_id']} | {item['duration_seconds']}s | {item['video_bytes']:,} bytes")
         except Exception as e:
             errors.append({"candidate_id":c.get("candidate_id"),"error":str(e)}); print(f"RENDER ERROR {c.get('candidate_id')}: {e}",file=sys.stderr)
     manifest={"schema_version":1,"campaign_id":a.campaign_id,"source_campaign_id":a.campaign_id,
         "source_run_id":os.getenv("GITHUB_RUN_ID",""),"source_file":a.video.name,
-        "source_provider":src_provider,"source_url":src_url,"source_sha256":src_sha256,
+        "source_provider":src_provider,"dropbox_secret_used":src_dbx_secret,"source_url":src_url,"source_sha256":src_sha256,
         "source_duration_seconds":duration,"output":{"width":a.width,"height":a.height,"fps":a.fps,"minimum_duration_seconds":min_dur,"maximum_duration_seconds":max_dur},
         "candidate_count":len(candidates),"rendered_count":len(clips),"failed_count":len(errors),
         "status":"HUMAN_REVIEW_REQUIRED","automatic_publishing":False,"clips":clips,"errors":errors}

@@ -8,7 +8,7 @@ on:
       campaign_id:
         description: Campaign configuration ID
         required: true
-        default: tony-rx
+        default: boxabl-clipping
         type: string
       episode_filename:
         description: Dropbox filename or approved YouTube source URL (leave default on YouTube campaigns)
@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
+      CAMPAIGN_ID: ${{ inputs.campaign_id || 'boxabl-clipping' }}
       EPISODE_FILENAME: ${{ inputs.episode_filename || 'source-episode.mp4' }}
       MAX_CANDIDATES: ${{ inputs.max_candidates || 12 }}
 
@@ -156,9 +156,10 @@ jobs:
       - name: Download authorized YouTube campaign footage
         if: env.SOURCE_PROVIDER == 'youtube'
         env:
-          TONY_RX_DROPBOX_URL: ${{ secrets.TONY_RX_DROPBOX_URL }}
+          BOXABL_DROPBOX_URL: ${{ secrets.BOXABL_DROPBOX_URL }}
           SANTA_CRUZ_DROPBOX_URL: ${{ secrets.SANTA_CRUZ_DROPBOX_URL }}
           DROPBOX_FOLDER_URL: ${{ secrets.DROPBOX_FOLDER_URL }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         shell: bash
         run: |
           set -euo pipefail
@@ -181,11 +182,15 @@ jobs:
             echo "Downloaded approved YouTube source for ${CAMPAIGN_ID} to $OUTPUT"
           else
             rm -f "$OUTPUT"
-            if [ "$CAMPAIGN_ID" = "tony-rx" ] || [ "$CAMPAIGN_ID" = "santa-cruz" ]; then
+            if [ "$CAMPAIGN_ID" = "boxabl-clipping" ] || [ "$CAMPAIGN_ID" = "santa-cruz" ]; then
               echo "yt-dlp failed; trying campaign-scoped Dropbox fallback for ${CAMPAIGN_ID}..."
-              python engine/dropbox_fallback.py --campaign-id "$CAMPAIGN_ID" --output "$OUTPUT"
+              python engine/dropbox_fallback.py \
+                --campaign-id "$CAMPAIGN_ID" \
+                --output "$OUTPUT" \
+                --file-index "${GITHUB_RUN_NUMBER:-0}" \
+                --provenance-file "${CLIPORBIT_WORK_DIR}/source-provenance.json"
             else
-              echo "ERROR: yt-dlp failed for YouTube-only campaign '${CAMPAIGN_ID}'; refusing cross-campaign Dropbox fallback." >&2
+              echo "ERROR: yt-dlp failed for campaign '${CAMPAIGN_ID}'; no campaign-scoped Dropbox fallback configured." >&2
               exit 1
             fi
           fi
@@ -694,6 +699,7 @@ jobs:
               "source_campaign_id": os.environ["CAMPAIGN_ID"],
               "source_run_id": provenance.get("run_id", ""),
               "source_provider": provenance.get("source_provider", os.environ.get("SOURCE_PROVIDER", "")),
+              "dropbox_secret_used": provenance.get("dropbox_secret_used", ""),
               "source_url": provenance.get("source_url", os.environ.get("YOUTUBE_SOURCE_URL", "")),
               "source_sha256": provenance.get("source_sha256", ""),
               "source_file": os.environ.get("EPISODE_FILENAME", "source-episode.mp4"),
