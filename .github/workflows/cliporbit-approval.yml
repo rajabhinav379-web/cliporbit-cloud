@@ -50,11 +50,16 @@ jobs:
         env:
           CAMPAIGN_ID: ${{ inputs.campaign_id }}
           DECISIONS_JSON: ${{ inputs.decisions_json }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           python - <<'PY'
-          import json, os, re
+          import json, os, re, sys
           from pathlib import Path
+          sys.path.insert(0, os.getcwd())
+          import engine.sync_telegram_approvals as sync
+
           campaign = os.environ["CAMPAIGN_ID"]
           if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", campaign):
               raise SystemExit("Invalid campaign ID")
@@ -64,9 +69,22 @@ jobs:
           run_id = str(payload.get("source_run_id", ""))
           if not run_id.isdigit():
               raise SystemExit("Dashboard source run ID must be numeric")
-          Path("/tmp/cliporbit-decisions.json").write_text(json.dumps(payload), encoding="utf-8")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tok = os.environ["GITHUB_TOKEN"]
+          resp = sync._gh_api(f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts", tok) or {}
+          names = [str(a.get("name") or "") for a in (resp.get("artifacts") or []) if a.get("expired") is not True]
+          scoped = f"cliporbit-review-package-{campaign}-{run_id}"
+          legacy = f"cliporbit-review-package-{run_id}"
+          artifact_name = scoped if scoped in names else (legacy if legacy in names else scoped)
+
+          out_dir = Path(f"/tmp/cliporbit/{campaign}/{run_id}")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          (out_dir / "decisions.json").write_text(json.dumps(payload), encoding="utf-8")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"source_run_id={run_id}\n")
+              out.write(f"artifact_name={artifact_name}\n")
+              out.write(f"package_dir={out_dir}/review-package\n")
+              out.write(f"payload_path={out_dir}/decisions.json\n")
           PY
 
       - name: Download exact review package
@@ -75,8 +93,8 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
           run-id: ${{ steps.payload.outputs.source_run_id }}
-          name: cliporbit-review-package-${{ steps.payload.outputs.source_run_id }}
-          path: /tmp/cliporbit-review-package
+          name: ${{ steps.payload.outputs.artifact_name }}
+          path: ${{ steps.payload.outputs.package_dir }}
 
       - name: Record decisions after provenance checks
         env:
@@ -87,6 +105,6 @@ jobs:
           set -euo pipefail
           python -m py_compile engine/record_approvals.py
           python engine/record_approvals.py \
-            --payload /tmp/cliporbit-decisions.json \
-            --manifest /tmp/cliporbit-review-package/manifest.json \
+            --payload "${{ steps.payload.outputs.payload_path }}" \
+            --manifest "${{ steps.payload.outputs.package_dir }}/manifest.json" \
             --ref main

@@ -4,6 +4,15 @@ from __future__ import annotations
 import argparse, json, math, re, shutil, subprocess, sys, os, textwrap
 from pathlib import Path
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from engine.campaign_isolation import (  # noqa: E402
+    load_campaign_source_policy,
+    validate_source_and_campaign,
+)
+
 TERM = re.compile(r"[.!?][\"')\]]*$")
 
 def cmd(args):
@@ -250,7 +259,10 @@ def render(video,c,words,out,source_duration,width,height,fps,minimum=30.0,maxim
     cue=cues[0]; t=max(.1,min(actual-.1,(cue["start"]+cue["end"])/2))
     cmd(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-ss",str(t),"-i",str(mp4),"-frames:v","1","-q:v","2",str(jpg)])
     if not jpg.is_file() or not jpg.stat().st_size: raise RuntimeError("FFmpeg poster image missing or empty")
-    return {"candidate_id":cid,"rank":c.get("rank"),"title":c.get("title") or c.get("primary_topic") or cid,
+    return {"candidate_id":cid,"rank":c.get("rank"),"campaign_id":c.get("campaign_id",""),
+        "source_campaign_id":c.get("source_campaign_id",""),"source_url":c.get("source_url",""),
+        "source_provider":c.get("source_provider",""),"source_sha256":c.get("source_sha256",""),
+        "title":c.get("title") or c.get("primary_topic") or cid,
         "hook_idea":c.get("hook_idea") or c.get("neutral_hook_idea",""),"primary_topic":c.get("primary_topic",""),
         "score":c.get("score"),"start_seconds":start,"end_seconds":end,"duration_seconds":round(actual,2),
         "fps":fps,"active_captions":True,"audio_normalized":True,"hook_overlay":bool(hook_filters),
@@ -294,17 +306,53 @@ def main():
     if not 3<=min_dur<=max_dur<=180: p.error("duration bounds must satisfy 3 <= min <= max <= 180 seconds")
     tr=json.loads(a.transcript.read_text()); report=json.loads(a.candidates.read_text()); words=words_from(tr)
     if not words: p.error("transcript has no word-level timestamps")
+    src_url = str(report.get("source_url") or tr.get("source_url") or "").strip()
+    src_provider = str(report.get("source_provider") or tr.get("source_provider") or "").strip()
+    src_sha256 = str(report.get("source_sha256") or tr.get("source_sha256") or "").strip()
+    src_policy = load_campaign_source_policy(a.campaign_id)
+    prov_issues = validate_source_and_campaign(
+        campaign_id=a.campaign_id,
+        declared_campaign_id=str(report.get("campaign_id") or tr.get("campaign_id") or "").strip(),
+        source_campaign_id=str(report.get("source_campaign_id") or tr.get("source_campaign_id") or "").strip(),
+        source_provider=src_provider,
+        source_url=src_url,
+        source_file=a.video.name,
+        source_policy=src_policy,
+    )
+    if prov_issues:
+        p.error("; ".join(prov_issues))
     meta=probe(a.video); duration=float(meta.get("format",{}).get("duration",0) or 0)
     if not duration: p.error("unable to read source duration")
     clips=[]; errors=[]; candidates=report.get("candidates",[])[:a.max_candidates]; a.output_dir.mkdir(parents=True,exist_ok=True)
     for c in candidates:
         try:
-            item=render(a.video,c,words,a.output_dir,duration,a.width,a.height,a.fps,min_dur,max_dur); clips.append(item)
+            cand_issues = validate_source_and_campaign(
+                campaign_id=a.campaign_id,
+                declared_campaign_id=str(c.get("campaign_id") or report.get("campaign_id") or "").strip(),
+                source_campaign_id=str(c.get("source_campaign_id") or report.get("source_campaign_id") or "").strip(),
+                candidate_id=str(c.get("candidate_id") or "").strip(),
+                source_provider=str(c.get("source_provider") or src_provider).strip(),
+                source_url=str(c.get("source_url") or src_url).strip(),
+                source_file=a.video.name,
+                text=" ".join([str(c.get("title","")), str(c.get("hook_idea","")), str(c.get("transcript_excerpt",""))]),
+                source_policy=src_policy,
+            )
+            if cand_issues:
+                raise ValueError("; ".join(cand_issues))
+            enriched = dict(c)
+            enriched.setdefault("campaign_id", a.campaign_id)
+            enriched.setdefault("source_campaign_id", a.campaign_id)
+            if src_url and not enriched.get("source_url"): enriched["source_url"] = src_url
+            if src_provider and not enriched.get("source_provider"): enriched["source_provider"] = src_provider
+            if src_sha256 and not enriched.get("source_sha256"): enriched["source_sha256"] = src_sha256
+            item=render(a.video,enriched,words,a.output_dir,duration,a.width,a.height,a.fps,min_dur,max_dur); clips.append(item)
             print(f"RENDERED {item['candidate_id']} | {item['duration_seconds']}s | {item['video_bytes']:,} bytes")
         except Exception as e:
             errors.append({"candidate_id":c.get("candidate_id"),"error":str(e)}); print(f"RENDER ERROR {c.get('candidate_id')}: {e}",file=sys.stderr)
-    manifest={"schema_version":1,"campaign_id":a.campaign_id,"source_run_id":os.getenv("GITHUB_RUN_ID",""),
-        "source_file":a.video.name,"source_duration_seconds":duration,"output":{"width":a.width,"height":a.height,"fps":a.fps,"minimum_duration_seconds":min_dur,"maximum_duration_seconds":max_dur},
+    manifest={"schema_version":1,"campaign_id":a.campaign_id,"source_campaign_id":a.campaign_id,
+        "source_run_id":os.getenv("GITHUB_RUN_ID",""),"source_file":a.video.name,
+        "source_provider":src_provider,"source_url":src_url,"source_sha256":src_sha256,
+        "source_duration_seconds":duration,"output":{"width":a.width,"height":a.height,"fps":a.fps,"minimum_duration_seconds":min_dur,"maximum_duration_seconds":max_dur},
         "candidate_count":len(candidates),"rendered_count":len(clips),"failed_count":len(errors),
         "status":"HUMAN_REVIEW_REQUIRED","automatic_publishing":False,"clips":clips,"errors":errors}
     (a.output_dir/"manifest.json").write_text(json.dumps(manifest,indent=2))

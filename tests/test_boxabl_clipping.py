@@ -5,7 +5,8 @@ import sys
 import tempfile
 import types
 import unittest
-from contextlib import redirect_stdout
+import zipfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import engine.detect_moments as detector
+import engine.dropbox_fallback as dropbox_fallback
 import engine.publish as publisher
 import engine.send_telegram_review as tg_review
+import engine.sync_telegram_approvals as tg_sync
 import engine.validate_campaign as validator
 
 
@@ -473,6 +476,261 @@ class BoxablPublishAndGuardTests(unittest.TestCase):
                 self.assertTrue(report["blocked"])
                 self.assertTrue(any("blocked campaign keyword" in i.lower() for i in report["issues"]))
                 self.assertNotIn("upload_youtube", calls)
+
+
+class BoxablCrossCampaignIsolationTests(unittest.TestCase):
+    def test_dropbox_fallback_blocks_santa_cruz_leak_into_boxabl_clipping(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_mp4 = Path(td) / "boxabl-source.mp4"
+            env = {
+                "SANTA_CRUZ_DROPBOX_URL": "https://www.dropbox.com/s/scsecret/santa-cruz.zip?dl=0",
+                "TONY_RX_DROPBOX_URL": "https://www.dropbox.com/s/trsecret/tony-rx.mp4?dl=0",
+                "DROPBOX_FOLDER_URL": "https://www.dropbox.com/s/generic/folder.zip?dl=0",
+            }
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                dropbox_fallback, "download_file"
+            ) as mock_dl:
+                with self.assertRaises(RuntimeError) as ctx:
+                    dropbox_fallback.run_fallback(out_mp4, campaign_id="boxabl-clipping")
+            self.assertIn("cross-campaign", str(ctx.exception).lower())
+            mock_dl.assert_not_called()
+
+            # Even if ZIP payload is explicitly handed to process_downloaded_payload, reject santa-cruz media
+            zip_path = Path(td) / "leak.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("santa-cruz-source-video.mp4", b"santa-cruz-video")
+                zf.writestr("santa-cruz-source-audio.m4a", b"santa-cruz-audio")
+            with self.assertRaises(RuntimeError) as zip_ctx:
+                dropbox_fallback.process_downloaded_payload(
+                    zip_path, out_mp4, campaign_id="boxabl-clipping"
+                )
+            self.assertIn("santa-cruz", str(zip_ctx.exception).lower())
+
+    def test_pre_telegram_guard_blocks_santa_cruz_media_before_any_telegram_call(self):
+        scenarios = [
+            (
+                "mismatched_manifest_campaign",
+                {
+                    "campaign_id": "santa-cruz",
+                    "source_run_id": "51147909499",
+                    "clips": [
+                        {
+                            "candidate_id": "CO-BOXABL-CLIPPING-003",
+                            "video_path": "videos/CO-BOXABL-CLIPPING-003.mp4",
+                        }
+                    ],
+                },
+            ),
+            (
+                "mismatched_candidate_prefix",
+                {
+                    "campaign_id": "boxabl-clipping",
+                    "source_campaign_id": "boxabl-clipping",
+                    "source_run_id": "51147909499",
+                    "source_url": "https://youtu.be/JbS_VhA0rRo?si=mcv8qG-AreMoaE2K",
+                    "clips": [
+                        {
+                            "candidate_id": "CO-SANTA-CRUZ-003",
+                            "video_path": "videos/CO-SANTA-CRUZ-003.mp4",
+                        }
+                    ],
+                },
+            ),
+            (
+                "run_51147909499_santa_cruz_content_under_boxabl_candidate_id",
+                {
+                    "campaign_id": "boxabl-clipping",
+                    "source_campaign_id": "boxabl-clipping",
+                    "source_run_id": "51147909499",
+                    "source_provider": "dropbox",
+                    "source_file": "santa-cruz-source-video.mp4",
+                    "clips": [
+                        {
+                            "candidate_id": "CO-BOXABL-CLIPPING-003",
+                            "title": "Santa Cruz shares daily electrolytes",
+                            "transcript_excerpt": "Santa Cruz Medicinals electrolytes with code VC10.",
+                            "video_path": "videos/CO-BOXABL-CLIPPING-003.mp4",
+                        }
+                    ],
+                },
+            ),
+            (
+                "unapproved_santa_cruz_youtube_url",
+                {
+                    "campaign_id": "boxabl-clipping",
+                    "source_campaign_id": "boxabl-clipping",
+                    "source_run_id": "51147909499",
+                    "source_provider": "youtube",
+                    "source_url": "https://youtu.be/GayOgc2OYbw",
+                    "clips": [
+                        {
+                            "candidate_id": "CO-BOXABL-CLIPPING-003",
+                            "title": "Hydration routine",
+                            "transcript_excerpt": "Electrolytes routine.",
+                            "video_path": "videos/CO-BOXABL-CLIPPING-003.mp4",
+                        }
+                    ],
+                },
+            ),
+        ]
+
+        for label, manifest in scenarios:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as td:
+                pkg = Path(td) / "pkg"
+                (pkg / "videos").mkdir(parents=True)
+                for c in manifest["clips"]:
+                    (pkg / c["video_path"]).write_bytes(b"mp4")
+                (pkg / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+                env = {"TELEGRAM_BOT_TOKEN": "123:TG", "TELEGRAM_CHAT_ID": "-1009"}
+                with patch.dict(os.environ, env, clear=True), patch.object(
+                    tg_review, "telegram_request"
+                ) as mock_tg:
+                    with self.assertRaises(ValueError) as ctx:
+                        tg_review.send_package_to_telegram(
+                            pkg, campaign_id="boxabl-clipping", run_id="51147909499"
+                        )
+                self.assertIn("pre-telegram", str(ctx.exception).lower())
+                mock_tg.assert_not_called()
+
+        # Valid approved BOXABL source URL passes cleanly
+        with tempfile.TemporaryDirectory() as td:
+            pkg = Path(td) / "pkg"
+            (pkg / "videos").mkdir(parents=True)
+            (pkg / "videos" / "CO-BOXABL-CLIPPING-001.mp4").write_bytes(b"mp4")
+            manifest = {
+                "campaign_id": "boxabl-clipping",
+                "source_campaign_id": "boxabl-clipping",
+                "source_run_id": "70000000002",
+                "source_provider": "youtube",
+                "source_url": "https://youtu.be/JbS_VhA0rRo",
+                "clips": [
+                    {
+                        "candidate_id": "CO-BOXABL-CLIPPING-001",
+                        "campaign_id": "boxabl-clipping",
+                        "source_campaign_id": "boxabl-clipping",
+                        "title": "Inside the BOXABL Casita foldable home",
+                        "hook_idea": "Inside the BOXABL Casita...",
+                        "transcript_excerpt": "Built in the factory and unfolds quickly.",
+                        "video_path": "videos/CO-BOXABL-CLIPPING-001.mp4",
+                    }
+                ],
+            }
+            (pkg / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            env = {"TELEGRAM_BOT_TOKEN": "123:TG", "TELEGRAM_CHAT_ID": "-1009"}
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                tg_review, "telegram_request", return_value={"ok": True}
+            ) as mock_tg, redirect_stdout(stdout):
+                res = tg_review.send_package_to_telegram(
+                    pkg, campaign_id="boxabl-clipping", run_id="70000000002"
+                )
+            self.assertEqual(res["status"], "sent")
+            self.assertEqual(mock_tg.call_count, 2)
+
+    def test_detect_moments_rejects_santa_cruz_transcript_for_boxabl(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tr = root / "transcript.json"
+            out = root / "cands"
+            tr.write_text(
+                json.dumps(
+                    {
+                        "campaign_id": "santa-cruz",
+                        "source_url": "https://youtu.be/GayOgc2OYbw",
+                        "source_file": "santa-cruz-source.mp4",
+                        "language": "en",
+                        "segments": [
+                            {
+                                "start": 0.0,
+                                "end": 20.0,
+                                "text": "Electrolytes and hydration routine in the morning.",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            stderr = io.StringIO()
+            with patch.object(
+                sys,
+                "argv",
+                [
+                    "detect_moments.py",
+                    "--transcript",
+                    str(tr),
+                    "--output-dir",
+                    str(out),
+                    "--campaign-id",
+                    "boxabl-clipping",
+                    "--min-duration",
+                    "15",
+                    "--max-duration",
+                    "60",
+                    "--no-gemini",
+                ],
+            ), redirect_stderr(stderr):
+                rc = detector.main()
+            self.assertEqual(rc, 1)
+            self.assertIn("provenance", stderr.getvalue().lower())
+
+    def test_resolve_review_artifact_is_strictly_scoped_by_campaign(self):
+        def fake_gh_api(url, token, method="GET", payload=None):
+            if "/actions/runs?" in url:
+                return {"workflow_runs": [{"id": 800}, {"id": 900}, {"id": 950}]}
+            if "/actions/artifacts?" in url:
+                return {
+                    "artifacts": [
+                        {
+                            "name": "cliporbit-review-package-santa-cruz-950",
+                            "expired": False,
+                            "created_at": "2026-12-22T15:00:00Z",
+                        },
+                        {
+                            "name": "cliporbit-review-package-tony-rx-900",
+                            "expired": False,
+                            "created_at": "2026-12-22T14:00:00Z",
+                        },
+                        {
+                            "name": "cliporbit-review-package-boxabl-clipping-800",
+                            "expired": False,
+                            "created_at": "2026-12-22T13:00:00Z",
+                        },
+                    ]
+                }
+            raise AssertionError(url)
+
+        with patch.object(tg_sync, "_gh_api", side_effect=fake_gh_api):
+            boxabl_art = tg_sync.find_latest_review_package_artifact(
+                "owner/repo", "tok", campaign_id="boxabl-clipping"
+            )
+            self.assertEqual(
+                boxabl_art,
+                {"run_id": "800", "artifact_name": "cliporbit-review-package-boxabl-clipping-800"},
+            )
+            tony_art = tg_sync.find_latest_review_package_artifact(
+                "owner/repo", "tok", campaign_id="tony-rx"
+            )
+            self.assertEqual(
+                tony_art,
+                {"run_id": "900", "artifact_name": "cliporbit-review-package-tony-rx-900"},
+            )
+
+    def test_workflows_namespace_paths_artifacts_and_preserve_crons(self):
+        dl_text = (ROOT / ".github" / "workflows" / "first-press-download.yml").read_text(encoding="utf-8")
+        self.assertIn('cron: "30 13 * * *"', dl_text)
+        self.assertIn("default: tony-rx", dl_text)
+        self.assertIn("/tmp/cliporbit/{campaign_id}/{run_id}", dl_text)
+        self.assertIn("cliporbit-review-package-${{ env.CAMPAIGN_ID }}-${{ github.run_id }}", dl_text)
+        self.assertIn("cliporbit-analysis-${{ env.CAMPAIGN_ID }}-${{ github.run_id }}", dl_text)
+        self.assertIn('if [ "$CAMPAIGN_ID" = "tony-rx" ] || [ "$CAMPAIGN_ID" = "santa-cruz" ]', dl_text)
+
+        pub_text = (ROOT / ".github" / "workflows" / "cliporbit-publish.yml").read_text(encoding="utf-8")
+        self.assertIn('cron: "20 14 * * *"', pub_text)
+        self.assertIn("default: tony-rx", pub_text)
+        self.assertIn("review-package/${CAMPAIGN_ID}/${RUN_ID}", pub_text)
+        self.assertIn("--resolve-artifact-json", pub_text)
+        self.assertIn("draft_pre_approved:", pub_text)
 
 
 if __name__ == "__main__":

@@ -85,24 +85,51 @@ jobs:
       - name: Resolve source run ID
         id: resolve
         env:
+          CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
           INPUT_RUN_ID: ${{ inputs.source_run_id || '' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           RUN_ID="$INPUT_RUN_ID"
+          ARTIFACT_NAME=""
           if [ -z "$RUN_ID" ]; then
-            RUN_ID=$(python engine/sync_telegram_approvals.py --resolve-run-id)
+            INFO=$(python engine/sync_telegram_approvals.py --campaign "$CAMPAIGN_ID" --resolve-artifact-json)
+            RUN_ID=$(python -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("run_id",""))' "$INFO")
+            ARTIFACT_NAME=$(python -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("artifact_name",""))' "$INFO")
           fi
           if [ -z "$RUN_ID" ]; then
-            echo "No active cliporbit-review-package artifact found."
+            echo "No active review-package artifact found for ${CAMPAIGN_ID}."
             echo "has_package=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "source_run_id must be numeric: $RUN_ID"; exit 1; }
+          if [ -z "$ARTIFACT_NAME" ]; then
+            ARTIFACT_NAME=$(python - <<'PY' "$CAMPAIGN_ID" "$RUN_ID"
+          import os, sys
+          import engine.sync_telegram_approvals as sync
+          cid, rid = sys.argv[1], sys.argv[2]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tok = os.environ["GITHUB_TOKEN"]
+          resp = sync._gh_api(f"https://api.github.com/repos/{repo}/actions/runs/{rid}/artifacts", tok) or {}
+          names = [str(a.get("name") or "") for a in (resp.get("artifacts") or []) if a.get("expired") is not True]
+          scoped = f"cliporbit-review-package-{cid}-{rid}"
+          legacy = f"cliporbit-review-package-{rid}"
+          if scoped in names:
+              print(scoped)
+          elif legacy in names:
+              print(legacy)
+          else:
+              print(scoped)
+          PY
+            )
+          fi
+          PKG_DIR="review-package/${CAMPAIGN_ID}/${RUN_ID}"
           echo "source_run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+          echo "package_dir=$PKG_DIR" >> "$GITHUB_OUTPUT"
           echo "has_package=true" >> "$GITHUB_OUTPUT"
-          echo "Resolved source_run_id=$RUN_ID"
+          echo "Resolved source_run_id=$RUN_ID artifact_name=$ARTIFACT_NAME package_dir=$PKG_DIR"
 
       - name: Download the exact review package
         if: steps.resolve.outputs.has_package == 'true'
@@ -111,8 +138,8 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
           run-id: ${{ steps.resolve.outputs.source_run_id }}
-          name: cliporbit-review-package-${{ steps.resolve.outputs.source_run_id }}
-          path: review-package
+          name: ${{ steps.resolve.outputs.artifact_name }}
+          path: ${{ steps.resolve.outputs.package_dir }}
 
       - name: Validate campaign
         if: steps.resolve.outputs.has_package == 'true'
@@ -124,6 +151,7 @@ jobs:
         if: steps.resolve.outputs.has_package == 'true'
         env:
           CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
+          PACKAGE_DIR: ${{ steps.resolve.outputs.package_dir }}
           PLATFORMS: ${{ inputs.platforms || 'youtube,instagram' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -132,15 +160,15 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
-          python -m py_compile engine/sync_telegram_approvals.py engine/publish.py
+          python -m py_compile engine/campaign_isolation.py engine/sync_telegram_approvals.py engine/publish.py
           python engine/sync_telegram_approvals.py \
             --campaign "$CAMPAIGN_ID" \
-            --manifest review-package/manifest.json \
+            --manifest "${PACKAGE_DIR}/manifest.json" \
             --approvals "approvals/${CAMPAIGN_ID}.json" \
             --campaign-file "campaigns/${CAMPAIGN_ID}.yaml" \
             --publishing "publishing/${CAMPAIGN_ID}.json" \
             --platforms "$PLATFORMS" \
-            --plan-output /tmp/publish-plan.json
+            --plan-output "/tmp/publish-plan-${CAMPAIGN_ID}.json"
 
       - name: Preflight or explicit live upload
         if: steps.resolve.outputs.has_package == 'true'
@@ -148,6 +176,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           CAMPAIGN_ID: ${{ inputs.campaign_id || 'tony-rx' }}
           SOURCE_RUN_ID: ${{ steps.resolve.outputs.source_run_id }}
+          PACKAGE_DIR: ${{ steps.resolve.outputs.package_dir }}
           CANDIDATE_IDS: ${{ inputs.candidate_ids || '' }}
           PLATFORMS: ${{ inputs.platforms || 'youtube,instagram' }}
           PUBLISH_LIVE: ${{ inputs.publish_live || false }}
@@ -170,7 +199,7 @@ jobs:
             ARGS=(--campaign "campaigns/${CAMPAIGN_ID}.yaml" \
                   --eligibility "campaigns/${CAMPAIGN_ID}-eligibility.json" \
                   --approvals "approvals/${CAMPAIGN_ID}.json" \
-                  --package review-package \
+                  --package "$PACKAGE_DIR" \
                   --candidate-ids "$CANDIDATE_IDS" \
                   --source-run-id "$SOURCE_RUN_ID" \
                   --platforms "$PLATFORMS" \
@@ -190,9 +219,10 @@ jobs:
           sys.path.insert(0, os.getcwd())
           import engine.publish as publish
 
-          plan = json.loads(Path("/tmp/publish-plan.json").read_text(encoding="utf-8"))
           campaign_id = os.environ["CAMPAIGN_ID"]
           source_run_id = os.environ["SOURCE_RUN_ID"]
+          package_dir = os.environ["PACKAGE_DIR"]
+          plan = json.loads(Path(f"/tmp/publish-plan-{campaign_id}.json").read_text(encoding="utf-8"))
           if not plan:
               summary = {
                   "campaign_id": campaign_id,
@@ -233,7 +263,7 @@ jobs:
                   "--campaign", str(campaign_path),
                   "--eligibility", f"campaigns/{campaign_id}-eligibility.json",
                   "--approvals", str(approvals_path),
-                  "--package", "review-package",
+                  "--package", package_dir,
                   "--candidate-ids", ",".join(target_ids),
                   "--source-run-id", source_run_id,
                   "--platforms", plat,

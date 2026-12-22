@@ -10,6 +10,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from engine.campaign_isolation import validate_source_and_campaign  # noqa: E402
 from engine.send_telegram_review import (  # noqa: E402
     MAX_MESSAGE_CHARS,
     redact_secrets,
@@ -1120,9 +1121,38 @@ def main():
       if cap.get("client_tags_required") is True and not cap.get("required_client_tags"):issues.append("Required client tags not configured")
       if campaign.get("publishing",{}).get("enabled") is not True:issues.append("Campaign publishing integration disabled")
       if "youtube" in platforms and not campaign.get("publishing",{}).get("destinations",{}).get("youtube",{}).get("publisher_channel_id"):issues.append("Publishing YouTube channel ID not configured")
+      source_policy = campaign.get("source") if isinstance(campaign.get("source"), dict) and campaign.get("source") else None
+      manifest_src_url = str(manifest.get("source_url") or "").strip()
+      manifest_src_prov = str(manifest.get("source_provider") or "").strip()
+      manifest_src_file = str(manifest.get("source_file") or "").strip()
+      manifest_src_cid = str(manifest.get("source_campaign_id") or "").strip()
+      issues.extend(validate_source_and_campaign(
+        campaign_id=str(cid or ""),
+        declared_campaign_id=str(manifest.get("campaign_id") or ""),
+        source_campaign_id=manifest_src_cid,
+        source_provider=manifest_src_prov,
+        source_url=manifest_src_url,
+        source_file=manifest_src_file,
+        source_policy=source_policy,
+      ))
       for clip in selected:
         yt_title, yt_desc = metadata(clip, campaign)
         ig_desc = instagram_caption(clip, campaign)
+        issues.extend(validate_source_and_campaign(
+          campaign_id=str(cid or ""),
+          declared_campaign_id=str(clip.get("campaign_id") or manifest.get("campaign_id") or ""),
+          source_campaign_id=str(clip.get("source_campaign_id") or manifest_src_cid),
+          candidate_id=str(clip.get("candidate_id") or ""),
+          source_provider=str(clip.get("source_provider") or manifest_src_prov),
+          source_url=str(clip.get("source_url") or manifest_src_url),
+          source_file=str(clip.get("video_path") or manifest_src_file),
+          text=" ".join([
+            str(clip.get("title","")),
+            str(clip.get("hook_idea","")),
+            str(clip.get("transcript_excerpt","")),
+          ]),
+          source_policy=source_policy,
+        ))
         blocked_hit=_find_blocked_keyword(
           " ".join([
             str(clip.get("title","")),

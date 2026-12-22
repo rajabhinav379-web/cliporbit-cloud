@@ -24,6 +24,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from engine.campaign_isolation import validate_source_and_campaign  # noqa: E402
 from engine.send_telegram_review import redact_secrets, telegram_request  # noqa: E402
 
 TEXT_CMD_RE = re.compile(
@@ -257,7 +258,28 @@ def parse_telegram_update(
     return None
 
 
-def _list_active_review_package_run_ids(repo: str, github_token: str) -> set[str] | None:
+_ARTIFACT_PREFIX = "cliporbit-review-package-"
+_SCOPED_ARTIFACT_RE = re.compile(r"^cliporbit-review-package-([a-z0-9]+(?:-[a-z0-9]+)*)-([0-9]+)$")
+
+
+def _parse_review_artifact_name(name: str) -> tuple[str, str] | None:
+    """Parse `(campaign_id, run_id)` from scoped or legacy review-package artifact names."""
+    raw = str(name or "").strip()
+    m = _SCOPED_ARTIFACT_RE.fullmatch(raw)
+    if m:
+        return m.group(1), m.group(2)
+    if raw.startswith(_ARTIFACT_PREFIX):
+        rid = raw[len(_ARTIFACT_PREFIX):]
+        if rid.isdigit():
+            return "", rid
+    return None
+
+
+def _list_active_review_package_run_ids(
+    repo: str,
+    github_token: str,
+    campaign_id: str = "",
+) -> set[str] | None:
     """Return active non-expired review-package run IDs from GitHub Actions artifacts, or None if unavailable."""
     if not github_token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         return None
@@ -270,17 +292,24 @@ def _list_active_review_package_run_ids(repo: str, github_token: str) -> set[str
         return None
     if not isinstance(resp, dict) or not isinstance(resp.get("artifacts"), list):
         return None
-    prefix = "cliporbit-review-package-"
-    run_ids: set[str] = set()
+    target_cid = str(campaign_id or "").strip().lower()
+    scoped_ids: set[str] = set()
+    legacy_ids: set[str] = set()
     for art in resp["artifacts"]:
         if art.get("expired") is True:
             continue
-        name = str(art.get("name") or "")
-        if name.startswith(prefix):
-            rid = name[len(prefix):]
-            if rid.isdigit():
-                run_ids.add(rid)
-    return run_ids
+        parsed = _parse_review_artifact_name(str(art.get("name") or ""))
+        if not parsed:
+            continue
+        art_cid, rid = parsed
+        if art_cid:
+            if not target_cid or art_cid == target_cid:
+                scoped_ids.add(rid)
+        else:
+            legacy_ids.add(rid)
+    if target_cid and scoped_ids:
+        return scoped_ids
+    return scoped_ids | legacy_ids
 
 
 def parse_telegram_update_for_campaign(
@@ -471,7 +500,7 @@ def sync_approvals(
                 for upd in updates
             )
             if has_other_run_cb:
-                active_ids = _list_active_review_package_run_ids(github_repo, github_token)
+                active_ids = _list_active_review_package_run_ids(github_repo, github_token, campaign_id)
                 if active_ids is not None:
                     valid_run_ids = active_ids | {run_id}
 
@@ -685,8 +714,12 @@ def sync_approvals(
     return {"status": "recorded", "recorded": all_recorded}
 
 
-def find_latest_review_package_run_id(repo: str, github_token: str) -> str | None:
-    """Find the newest completed workflow run ID that has an active review-package artifact."""
+def find_latest_review_package_artifact(
+    repo: str,
+    github_token: str,
+    campaign_id: str = "",
+) -> dict[str, str] | None:
+    """Find the newest completed workflow run ID and artifact name scoped by `campaign_id`."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("Invalid GITHUB_REPOSITORY")
     if not github_token:
@@ -706,25 +739,37 @@ def find_latest_review_package_run_id(repo: str, github_token: str) -> str | Non
         f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=100",
         github_token,
     ) or {}
-    candidates: list[tuple[str, str]] = []
-    prefix = "cliporbit-review-package-"
+    target_cid = str(campaign_id or "").strip().lower()
+    scoped_candidates: list[tuple[str, str, str]] = []
+    legacy_candidates: list[tuple[str, str, str]] = []
     for art in artifacts_resp.get("artifacts") or []:
         if art.get("expired") is True:
             continue
         name = str(art.get("name") or "")
-        if not name.startswith(prefix):
+        parsed = _parse_review_artifact_name(name)
+        if not parsed:
             continue
-        run_id = name[len(prefix):]
-        if not run_id.isdigit():
-            continue
+        art_cid, run_id = parsed
         if completed_ids and run_id not in completed_ids:
             continue
-        candidates.append((str(art.get("created_at") or ""), run_id))
+        created_at = str(art.get("created_at") or "")
+        if art_cid:
+            if not target_cid or art_cid == target_cid:
+                scoped_candidates.append((created_at, run_id, name))
+        else:
+            legacy_candidates.append((created_at, run_id, name))
 
-    if not candidates:
+    pool = scoped_candidates if (target_cid and scoped_candidates) else (scoped_candidates or legacy_candidates)
+    if not pool:
         return None
-    candidates.sort(key=lambda item: (item[0], int(item[1])), reverse=True)
-    return candidates[0][1]
+    pool.sort(key=lambda item: (item[0], int(item[1])), reverse=True)
+    return {"run_id": pool[0][1], "artifact_name": pool[0][2]}
+
+
+def find_latest_review_package_run_id(repo: str, github_token: str, campaign_id: str = "") -> str | None:
+    """Find the newest completed workflow run ID that has an active review-package artifact."""
+    found = find_latest_review_package_artifact(repo, github_token, campaign_id=campaign_id)
+    return found["run_id"] if found else None
 
 
 def resolve_upload_entry(
@@ -785,9 +830,15 @@ def plan_pending_uploads(
         else {"uploads": {}}
     )
 
+    campaign_cid = str((campaign.get("campaign") or {}).get("id") or "").strip()
+    manifest_cid = str(manifest.get("campaign_id") or "").strip()
+    if campaign_cid and manifest_cid and manifest_cid != campaign_cid:
+        raise ValueError(f"Manifest campaign mismatch: expected {campaign_cid!r}, got {manifest_cid!r}")
+
     run_id = str(manifest.get("source_run_id", "")).strip()
     destinations = campaign.get("publishing", {}).get("destinations", {})
     target_platforms = platforms or ["youtube", "instagram"]
+    source_policy = campaign.get("source")
 
     plan: dict[str, list[str]] = {}
     for plat in target_platforms:
@@ -798,6 +849,30 @@ def plan_pending_uploads(
             cid = str(clip.get("candidate_id", "")).strip()
             if not cid:
                 continue
+            if campaign_cid:
+                iso_issues = validate_source_and_campaign(
+                    campaign_id=campaign_cid,
+                    declared_campaign_id=str(clip.get("campaign_id") or manifest_cid).strip(),
+                    source_campaign_id=str(clip.get("source_campaign_id") or manifest.get("source_campaign_id") or "").strip(),
+                    candidate_id=cid,
+                    source_provider=str(clip.get("source_provider") or manifest.get("source_provider") or "").strip(),
+                    source_url=str(clip.get("source_url") or manifest.get("source_url") or "").strip(),
+                    source_file=str(clip.get("video_path") or manifest.get("source_file") or "").strip(),
+                    text=" ".join(
+                        [
+                            str(clip.get("title") or ""),
+                            str(clip.get("hook_idea") or ""),
+                            str(clip.get("transcript_excerpt") or ""),
+                        ]
+                    ),
+                    source_policy=source_policy,
+                )
+                if iso_issues:
+                    print(
+                        f"WARNING: Skipping {cid} due to campaign/source isolation check: {'; '.join(iso_issues)}",
+                        file=sys.stderr,
+                    )
+                    continue
             dec = resolve_approval_entry(approvals, cid, run_id)
             dec_run_id = str(dec.get("source_run_id") or dec.get("run_id") or "").strip()
             dec_ts = str(dec.get("reviewed_at") or dec.get("timestamp") or "").strip()
@@ -836,6 +911,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Print the latest completed review-package run ID and exit.",
     )
     parser.add_argument(
+        "--resolve-artifact-json",
+        action="store_true",
+        help="Print JSON with run_id and artifact_name for the selected campaign and exit.",
+    )
+    parser.add_argument(
         "--plan-output",
         type=Path,
         default=None,
@@ -850,8 +930,12 @@ def main(argv: list[str] | None = None) -> int:
     secrets = [s for s in (token, chat_id, gh_token) if s]
 
     try:
+        if args.resolve_artifact_json:
+            found = find_latest_review_package_artifact(gh_repo, gh_token, campaign_id=args.campaign)
+            print(json.dumps(found or {}))
+            return 0
         if args.resolve_run_id:
-            run_id = find_latest_review_package_run_id(gh_repo, gh_token)
+            run_id = find_latest_review_package_run_id(gh_repo, gh_token, campaign_id=args.campaign)
             if run_id:
                 print(run_id)
             return 0

@@ -68,19 +68,31 @@ jobs:
         env:
           DROPBOX_SECRET_NAME: ${{ inputs.dropbox_secret_name || '' }}
           RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           python -m pip install --disable-pip-version-check "PyYAML>=6.0,<7"
           python engine/validate_campaign.py
-          python -m py_compile engine/detect_moments.py engine/render_candidates.py engine/build_review_dashboard.py engine/send_telegram_review.py engine/dropbox_fallback.py
+          python -m py_compile engine/campaign_isolation.py engine/detect_moments.py engine/render_candidates.py engine/build_review_dashboard.py engine/send_telegram_review.py engine/dropbox_fallback.py
           python - <<'PY'
+          import json
           import os
+          import shutil
           import yaml
           from pathlib import Path
-          config = yaml.safe_load(Path(f"campaigns/{os.environ['CAMPAIGN_ID']}.yaml").read_text())
+
+          campaign_id = os.environ["CAMPAIGN_ID"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          work_root = Path(f"/tmp/cliporbit/{campaign_id}/{run_id}")
+          if work_root.exists():
+              shutil.rmtree(work_root)
+          work_root.mkdir(parents=True, exist_ok=True)
+
+          config = yaml.safe_load(Path(f"campaigns/{campaign_id}.yaml").read_text())
           source = config.get("source", {})
           provider = str(source.get("provider", "dropbox"))
           youtube_url = ""
+          approved_channel = str(source.get("approved_channel") or "").strip()
           episode_filename = os.environ.get("EPISODE_FILENAME", "source-episode.mp4").strip()
           if provider == "dropbox":
               expected = source.get("secret_name")
@@ -94,15 +106,28 @@ jobs:
                   if approved_urls and episode_filename not in approved_urls:
                       raise SystemExit("Supplied YouTube URL is not in campaign source.approved_urls")
                   youtube_url = episode_filename
-                  episode_filename = "source-episode.mp4"
+                  episode_filename = f"{campaign_id}-source-{run_id}.mp4"
               elif approved_urls:
                   idx = int(os.environ.get("RUN_NUMBER", "0") or 0) % len(approved_urls)
                   youtube_url = approved_urls[idx]
+                  if episode_filename in {"", "source-episode.mp4"}:
+                      episode_filename = f"{campaign_id}-source-{run_id}.mp4"
               else:
                   raise SystemExit("YouTube campaign requires at least one source.approved_urls entry")
-              print(f"Selected approved YouTube source URL: {youtube_url}")
+              print(f"Selected approved YouTube source URL for {campaign_id}: {youtube_url}")
           else:
               raise SystemExit(f"Unsupported source provider: {provider!r}")
+
+          provenance = {
+              "campaign_id": campaign_id,
+              "source_campaign_id": campaign_id,
+              "run_id": run_id,
+              "source_provider": provider,
+              "source_url": youtube_url,
+              "approved_channel": approved_channel,
+              "episode_filename": episode_filename,
+          }
+          (work_root / "source-provenance.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8")
 
           output = config.get("output", {})
           min_raw = output.get("min_duration_seconds")
@@ -116,6 +141,7 @@ jobs:
           if not (3 <= minimum <= maximum <= 180):
               raise SystemExit("Campaign duration settings must satisfy 3 <= minimum <= maximum <= 180")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"CLIPORBIT_WORK_DIR={work_root}\n")
               env.write(f"SOURCE_PROVIDER={provider}\n")
               env.write(f"YOUTUBE_SOURCE_URL={youtube_url}\n")
               env.write(f"EPISODE_FILENAME={episode_filename}\n")
@@ -137,13 +163,13 @@ jobs:
         run: |
           set -euo pipefail
           set +x
-          mkdir -p /tmp/cliporbit
+          mkdir -p "$CLIPORBIT_WORK_DIR"
           if ! command -v ffmpeg >/dev/null 2>&1; then
             sudo apt-get update -y
             sudo apt-get install -y ffmpeg
           fi
           python -m pip install --disable-pip-version-check "yt-dlp>=2025.1.15"
-          OUTPUT="/tmp/cliporbit/${EPISODE_FILENAME}"
+          OUTPUT="${CLIPORBIT_WORK_DIR}/${EPISODE_FILENAME}"
           rm -f "$OUTPUT"
           if yt-dlp \
             --no-playlist \
@@ -152,12 +178,28 @@ jobs:
             -o "$OUTPUT" \
             "$YOUTUBE_SOURCE_URL"; then
             test -s "$OUTPUT"
-            echo "Downloaded approved YouTube source to $OUTPUT"
+            echo "Downloaded approved YouTube source for ${CAMPAIGN_ID} to $OUTPUT"
           else
-            echo "yt-dlp failed; falling back to Dropbox source..."
             rm -f "$OUTPUT"
-            python engine/dropbox_fallback.py --output "$OUTPUT"
+            if [ "$CAMPAIGN_ID" = "tony-rx" ] || [ "$CAMPAIGN_ID" = "santa-cruz" ]; then
+              echo "yt-dlp failed; trying campaign-scoped Dropbox fallback for ${CAMPAIGN_ID}..."
+              python engine/dropbox_fallback.py --campaign-id "$CAMPAIGN_ID" --output "$OUTPUT"
+            else
+              echo "ERROR: yt-dlp failed for YouTube-only campaign '${CAMPAIGN_ID}'; refusing cross-campaign Dropbox fallback." >&2
+              exit 1
+            fi
           fi
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          work_dir = Path(os.environ["CLIPORBIT_WORK_DIR"])
+          out_path = work_dir / os.environ["EPISODE_FILENAME"]
+          digest = hashlib.sha256(out_path.read_bytes()).hexdigest()
+          prov_path = work_dir / "source-provenance.json"
+          prov = json.loads(prov_path.read_text(encoding="utf-8"))
+          prov["source_sha256"] = digest
+          prov_path.write_text(json.dumps(prov, indent=2), encoding="utf-8")
+          PY
 
       - name: Download authorized Dropbox campaign footage
         if: env.SOURCE_PROVIDER == 'dropbox'
@@ -190,7 +232,7 @@ jobs:
           if not FILENAME or Path(FILENAME).name != FILENAME or FILENAME in {".", ".."}:
               sys.exit("ERROR: episode_filename must be a plain filename, not a path.")
 
-          WORK_DIR = Path("/tmp/cliporbit")
+          WORK_DIR = Path(os.environ["CLIPORBIT_WORK_DIR"])
           WORK_DIR.mkdir(parents=True, exist_ok=True)
 
           OUTPUT = WORK_DIR / FILENAME
@@ -359,8 +401,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          VIDEO="/tmp/cliporbit/${EPISODE_FILENAME}"
-          REPORT="/tmp/cliporbit/video-metadata.json"
+          VIDEO="${CLIPORBIT_WORK_DIR}/${EPISODE_FILENAME}"
+          REPORT="${CLIPORBIT_WORK_DIR}/video-metadata.json"
 
           if [ ! -s "$VIDEO" ]; then
             echo "ERROR: Downloaded video not found."
@@ -379,11 +421,13 @@ jobs:
 
           python - <<'PY'
           import json
+          import os
           import sys
           import math
+          from pathlib import Path
 
           with open(
-              "/tmp/cliporbit/video-metadata.json",
+              Path(os.environ["CLIPORBIT_WORK_DIR"]) / "video-metadata.json",
               encoding="utf-8"
           ) as file:
               data = json.load(file)
@@ -431,8 +475,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          VIDEO="/tmp/cliporbit/${EPISODE_FILENAME}"
-          AUDIO="/tmp/cliporbit/episode-audio.wav"
+          VIDEO="${CLIPORBIT_WORK_DIR}/${EPISODE_FILENAME}"
+          AUDIO="${CLIPORBIT_WORK_DIR}/episode-audio.wav"
 
           if [ ! -s "$VIDEO" ]; then
             echo "ERROR: Source video is missing."
@@ -531,9 +575,12 @@ jobs:
           from pathlib import Path
           from faster_whisper import WhisperModel
 
-          AUDIO = Path("/tmp/cliporbit/episode-audio.wav")
-          OUTPUT_DIR = Path("/tmp/cliporbit/transcript")
+          WORK_DIR = Path(os.environ["CLIPORBIT_WORK_DIR"])
+          AUDIO = WORK_DIR / "episode-audio.wav"
+          OUTPUT_DIR = WORK_DIR / "transcript"
           OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+          prov_path = WORK_DIR / "source-provenance.json"
+          provenance = json.loads(prov_path.read_text(encoding="utf-8")) if prov_path.is_file() else {}
 
           MODEL_SIZE = os.environ.get("WHISPER_MODEL", "small")
           MODEL_CACHE = Path("/tmp/cliporbit/hf-cache")
@@ -643,7 +690,13 @@ jobs:
           )
 
           full_transcript = {
-              "source_file": os.environ.get("EPISODE_FILENAME", "Lauren Episode.mp4"),
+              "campaign_id": os.environ["CAMPAIGN_ID"],
+              "source_campaign_id": os.environ["CAMPAIGN_ID"],
+              "source_run_id": provenance.get("run_id", ""),
+              "source_provider": provenance.get("source_provider", os.environ.get("SOURCE_PROVIDER", "")),
+              "source_url": provenance.get("source_url", os.environ.get("YOUTUBE_SOURCE_URL", "")),
+              "source_sha256": provenance.get("source_sha256", ""),
+              "source_file": os.environ.get("EPISODE_FILENAME", "source-episode.mp4"),
               "model": MODEL_SIZE,
               "device": "cpu",
               "compute_type": "int8",
@@ -660,9 +713,7 @@ jobs:
               encoding="utf-8"
           )
 
-          metadata_source = Path(
-              "/tmp/cliporbit/video-metadata.json"
-          )
+          metadata_source = WORK_DIR / "video-metadata.json"
           if metadata_source.exists():
               (OUTPUT_DIR / "video-metadata.json").write_text(
                   metadata_source.read_text(encoding="utf-8"),
@@ -711,8 +762,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          TRANSCRIPT="/tmp/cliporbit/transcript/transcript.json"
-          OUTPUT_DIR="/tmp/cliporbit/transcript/candidates"
+          TRANSCRIPT="${CLIPORBIT_WORK_DIR}/transcript/transcript.json"
+          OUTPUT_DIR="${CLIPORBIT_WORK_DIR}/transcript/candidates"
           DETECTOR="engine/detect_moments.py"
 
           if [ ! -s "$TRANSCRIPT" ]; then
@@ -730,6 +781,8 @@ jobs:
             --transcript "$TRANSCRIPT" \
             --output-dir "$OUTPUT_DIR" \
             --campaign-id "$CAMPAIGN_ID" \
+            --source-url "${YOUTUBE_SOURCE_URL:-}" \
+            --source-provider "${SOURCE_PROVIDER:-}" \
             --min-duration "$MIN_CLIP_DURATION" \
             --max-duration "$MAX_CLIP_DURATION" \
             --max-candidates "$MAX_CANDIDATES"
@@ -746,8 +799,8 @@ jobs:
       - name: Upload transcription and candidate results
         uses: actions/upload-artifact@v7
         with:
-          name: cliporbit-analysis-${{ github.run_id }}
-          path: /tmp/cliporbit/transcript/
+          name: cliporbit-analysis-${{ env.CAMPAIGN_ID }}-${{ github.run_id }}
+          path: ${{ env.CLIPORBIT_WORK_DIR }}/transcript/
           if-no-files-found: error
           retention-days: 14
          
@@ -770,7 +823,7 @@ jobs:
             echo "ERROR: max_candidates must be between 1 and 12."
             exit 1
           fi
-          ROOT="/tmp/cliporbit"
+          ROOT="${CLIPORBIT_WORK_DIR}"
           VIDEO="$ROOT/${EPISODE_FILENAME}"
           TRANSCRIPT="$ROOT/transcript/transcript.json"
           CANDIDATES="$ROOT/transcript/candidates/detected-moments.json"
@@ -797,14 +850,15 @@ jobs:
           GITHUB_SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
+          PACKAGE="${CLIPORBIT_WORK_DIR}/review-package"
           python engine/build_review_dashboard.py \
-            --package-dir /tmp/cliporbit/review-package \
+            --package-dir "$PACKAGE" \
             --campaign-id "$CAMPAIGN_ID" \
             --run-id "$GITHUB_RUN_ID" \
             --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --repository "$GITHUB_REPOSITORY"
-          test -s /tmp/cliporbit/review-package/index.html
-          test -s /tmp/cliporbit/review-package/manifest.json
+          test -s "$PACKAGE/index.html"
+          test -s "$PACKAGE/manifest.json"
 
       - name: Deliver review previews to Telegram
         env:
@@ -814,7 +868,7 @@ jobs:
         run: |
           set -euo pipefail
           python engine/send_telegram_review.py \
-            --package-dir /tmp/cliporbit/review-package \
+            --package-dir "${CLIPORBIT_WORK_DIR}/review-package" \
             --campaign-id "$CAMPAIGN_ID" \
             --run-id "$GITHUB_RUN_ID"
 
@@ -825,7 +879,7 @@ jobs:
       - name: Upload complete review package
         uses: actions/upload-artifact@v7
         with:
-          name: cliporbit-review-package-${{ github.run_id }}
-          path: /tmp/cliporbit/review-package/
+          name: cliporbit-review-package-${{ env.CAMPAIGN_ID }}-${{ github.run_id }}
+          path: ${{ env.CLIPORBIT_WORK_DIR }}/review-package/
           if-no-files-found: error
           retention-days: 14

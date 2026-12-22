@@ -20,6 +20,16 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from engine.campaign_isolation import (  # noqa: E402
+    detect_foreign_campaign_leak,
+    load_campaign_source_policy,
+    validate_source_and_campaign,
+)
+
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
@@ -594,6 +604,8 @@ def detect_candidates(
             window_text = " ".join(str(item.get("text", "")) for item in window)
             if contains_blocked_keyword(window_text, effective_blocked):
                 continue
+            if detect_foreign_campaign_leak(campaign_id=campaign_id, text=window_text):
+                continue
             candidate = score_window(window, min_duration, max_duration)
             if candidate is not None and candidate["word_count"] >= min_words:
                 templated = build_contextual_hook(
@@ -877,6 +889,10 @@ def validate_gemini_candidates(
             continue
         if contains_blocked_keyword(str(raw.get("hook_idea") or ""), effective_blocked):
             continue
+        if detect_foreign_campaign_leak(campaign_id=campaign_id, text=text):
+            continue
+        if detect_foreign_campaign_leak(campaign_id=campaign_id, text=str(raw.get("hook_idea") or "")):
+            continue
         tokens = words(text)
         token_count = len(tokens)
         if token_count < min_words:
@@ -1088,11 +1104,14 @@ def main() -> int:
     parser.add_argument("--max-candidates", type=int, default=12)
     parser.add_argument("--campaign-id", default=os.getenv("CAMPAIGN_ID", "tony-rx"))
     parser.add_argument("--campaign-file", type=Path, default=None)
+    parser.add_argument("--source-url", default="")
+    parser.add_argument("--source-provider", default="")
     parser.add_argument("--gemini-model", default=os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
     parser.add_argument("--no-gemini", action="store_true", help="Disable Gemini API and use heuristic scoring only")
     args = parser.parse_args()
 
     rules = load_campaign_rules(args.campaign_id, args.campaign_file)
+    source_policy = load_campaign_source_policy(args.campaign_id, args.campaign_file)
     min_duration = args.min_duration if args.min_duration is not None else (rules.get("min_duration") or 30.0)
     max_duration = args.max_duration if args.max_duration is not None else (rules.get("max_duration") or 60.0)
 
@@ -1103,8 +1122,25 @@ def main() -> int:
 
     transcript_path, output_dir = Path(args.transcript), Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    source_url = ""
+    source_provider = ""
+    source_sha256 = ""
     try:
         metadata, segments = load_segments(transcript_path)
+        source_url = args.source_url.strip() or str(metadata.get("source_url") or "").strip()
+        source_provider = args.source_provider.strip() or str(metadata.get("source_provider") or "").strip()
+        source_sha256 = str(metadata.get("source_sha256") or "").strip()
+        provenance_issues = validate_source_and_campaign(
+            campaign_id=args.campaign_id,
+            declared_campaign_id=str(metadata.get("campaign_id") or "").strip(),
+            source_campaign_id=str(metadata.get("source_campaign_id") or "").strip(),
+            source_provider=source_provider,
+            source_url=source_url,
+            source_file=str(metadata.get("source_file") or "").strip(),
+            source_policy=source_policy,
+        )
+        if provenance_issues:
+            raise ValueError("Source provenance validation failed: " + "; ".join(provenance_issues))
         if rules.get("english_only"):
             lang = str(metadata.get("language") or "").strip().lower()
             if lang and not lang.startswith("en"):
@@ -1121,6 +1157,15 @@ def main() -> int:
             blocked_keywords=rules.get("blocked_keywords") or None,
             hook_templates=rules.get("hook_templates") or None,
         )
+        for cand in candidates:
+            cand["campaign_id"] = args.campaign_id
+            cand["source_campaign_id"] = args.campaign_id
+            if source_url:
+                cand["source_url"] = source_url
+            if source_provider:
+                cand["source_provider"] = source_provider
+            if source_sha256:
+                cand["source_sha256"] = source_sha256
     except (ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -1136,7 +1181,11 @@ def main() -> int:
     )
     report = {
         "campaign_id": args.campaign_id,
+        "source_campaign_id": args.campaign_id,
         "source_file": metadata.get("source_file", transcript_path.name),
+        "source_provider": source_provider,
+        "source_url": source_url,
+        "source_sha256": source_sha256,
         "transcript_model": metadata.get("model", "unknown"),
         "language": metadata.get("language", "unknown"),
         "episode_duration_seconds": metadata.get("audio_duration_seconds") or metadata.get("duration"),

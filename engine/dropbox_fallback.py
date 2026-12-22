@@ -22,6 +22,11 @@ from pathlib import Path
 
 MAX_DOWNLOAD_BYTES = 1_500_000_000  # 1.5 GB safety cap
 
+CAMPAIGN_DROPBOX_ENV_KEYS: dict[str, tuple[str, ...]] = {
+    "tony-rx": ("TONY_RX_DROPBOX_URL",),
+    "santa-cruz": ("SANTA_CRUZ_DROPBOX_URL", "DROPBOX_FOLDER_URL"),
+}
+
 
 def redact_url(text: object, secrets: list[str]) -> str:
     out = str(text)
@@ -117,9 +122,10 @@ def merge_video_audio(video_path: Path, audio_path: Path, output_path: Path) -> 
         )
 
 
-def process_downloaded_payload(downloaded: Path, output_path: Path) -> str:
+def process_downloaded_payload(downloaded: Path, output_path: Path, *, campaign_id: str = "") -> str:
     """Handle either a Dropbox folder ZIP or a direct MP4 download into `output_path`."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    cid = str(campaign_id or "").strip().lower()
 
     if zipfile.is_zipfile(downloaded):
         with tempfile.TemporaryDirectory(prefix="cliporbit-dbx-extract-") as extract_dir:
@@ -135,6 +141,10 @@ def process_downloaded_payload(downloaded: Path, output_path: Path) -> str:
                 by_name = {Path(m.filename).name: m for m in members}
                 video_member = by_name.get("santa-cruz-source-video.mp4")
                 audio_member = by_name.get("santa-cruz-source-audio.m4a")
+                if cid and cid != "santa-cruz" and (video_member is not None or audio_member is not None):
+                    raise RuntimeError(
+                        f"Refusing cross-campaign Dropbox ZIP containing santa-cruz media for campaign '{cid}'"
+                    )
 
                 if video_member is not None and audio_member is not None:
                     tmp_video = extract_root / "santa-cruz-source-video.mp4"
@@ -165,21 +175,45 @@ def process_downloaded_payload(downloaded: Path, output_path: Path) -> str:
     return "direct_mp4"
 
 
-def run_fallback(output_path: Path, raw_url: str | None = None) -> str:
-    """Download from TONY_RX_DROPBOX_URL, SANTA_CRUZ_DROPBOX_URL, or DROPBOX_FOLDER_URL into `output_path`."""
-    resolved = (
-        raw_url
-        if raw_url is not None
-        else (
-            os.getenv("TONY_RX_DROPBOX_URL", "").strip()
-            or os.getenv("SANTA_CRUZ_DROPBOX_URL", "").strip()
-            or os.getenv("DROPBOX_FOLDER_URL", "").strip()
+def resolve_campaign_dropbox_url(campaign_id: str = "", raw_url: str | None = None) -> str:
+    """Resolve Dropbox fallback URL strictly scoped to `campaign_id` when specified."""
+    if raw_url is not None:
+        resolved = raw_url.strip()
+        if not resolved:
+            raise RuntimeError("Dropbox fallback URL is empty")
+        return resolved
+
+    cid = str(campaign_id or "").strip().lower()
+    if cid:
+        allowed_keys = CAMPAIGN_DROPBOX_ENV_KEYS.get(cid)
+        if not allowed_keys:
+            raise RuntimeError(
+                f"YouTube download failed for campaign '{cid}'; cross-campaign Dropbox fallback is blocked "
+                f"(use only campaigns/{cid}.yaml approved YouTube URLs)"
+            )
+        for env_key in allowed_keys:
+            val = os.getenv(env_key, "").strip()
+            if val:
+                return val
+        raise RuntimeError(
+            f"YouTube download failed for campaign '{cid}' and none of {', '.join(allowed_keys)} is set"
         )
+
+    resolved = (
+        os.getenv("TONY_RX_DROPBOX_URL", "").strip()
+        or os.getenv("SANTA_CRUZ_DROPBOX_URL", "").strip()
+        or os.getenv("DROPBOX_FOLDER_URL", "").strip()
     )
     if not resolved:
         raise RuntimeError(
             "YouTube download failed and neither TONY_RX_DROPBOX_URL, SANTA_CRUZ_DROPBOX_URL, nor DROPBOX_FOLDER_URL is set"
         )
+    return resolved
+
+
+def run_fallback(output_path: Path, raw_url: str | None = None, *, campaign_id: str = "") -> str:
+    """Download from campaign-scoped Dropbox fallback URL into `output_path`."""
+    resolved = resolve_campaign_dropbox_url(campaign_id=campaign_id, raw_url=raw_url)
     dl_url = normalize_dropbox_dl_url(resolved)
     secrets = [resolved, dl_url]
 
@@ -187,7 +221,7 @@ def run_fallback(output_path: Path, raw_url: str | None = None) -> str:
         downloaded = Path(tmp_dir) / "dropbox-payload.bin"
         try:
             byte_count = download_file(dl_url, downloaded, secrets)
-            mode = process_downloaded_payload(downloaded, output_path)
+            mode = process_downloaded_payload(downloaded, output_path, campaign_id=campaign_id)
         except Exception as exc:
             raise RuntimeError(redact_url(exc, secrets)) from None
 
@@ -204,6 +238,11 @@ def run_fallback(output_path: Path, raw_url: str | None = None) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="Destination MP4 file path")
+    parser.add_argument(
+        "--campaign-id",
+        default=os.getenv("CAMPAIGN_ID", ""),
+        help="Campaign ID used to strictly isolate Dropbox fallback sources",
+    )
     args = parser.parse_args(argv)
 
     raw_urls = [
@@ -213,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     secrets = [u for u in raw_urls if u]
     try:
-        run_fallback(args.output)
+        run_fallback(args.output, campaign_id=args.campaign_id)
         return 0
     except Exception as exc:
         print(f"ERROR: {redact_url(exc, secrets)}", file=sys.stderr)

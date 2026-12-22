@@ -19,6 +19,15 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from engine.campaign_isolation import (  # noqa: E402
+    load_campaign_source_policy,
+    validate_source_and_campaign,
+)
+
 MAX_VIDEO_BYTES = 48 * 1024 * 1024  # 48 MB (under Telegram Bot API 50 MB limit)
 MAX_PHOTO_BYTES = 10 * 1024 * 1024  # 10 MB Telegram photo limit
 MAX_CAPTION_CHARS = 1024
@@ -350,6 +359,74 @@ def send_clip(
     return f"sendMessage ({'; '.join(fallback_reasons)})"
 
 
+def validate_package_for_campaign(
+    manifest: dict[str, Any],
+    clips: list[dict[str, Any]],
+    requested_campaign: str,
+) -> str:
+    """Validate manifest & every rendered clip before sending anything to Telegram.
+
+    Returns the resolved campaign ID or raises ValueError if a campaign/source leak exists.
+    """
+    manifest_cid = str(manifest.get("campaign_id") or "").strip()
+    requested = str(requested_campaign or "").strip()
+    if requested:
+        if not manifest_cid:
+            raise ValueError(
+                f"Pre-Telegram guard blocked delivery: manifest.json missing campaign_id for '{requested}'"
+            )
+        if manifest_cid.lower() != requested.lower():
+            raise ValueError(
+                f"Pre-Telegram guard blocked delivery: manifest campaign_id {manifest_cid!r} != requested {requested!r}"
+            )
+        resolved = requested
+    else:
+        resolved = manifest_cid or "unknown"
+
+    if resolved == "unknown":
+        return resolved
+
+    source_policy = load_campaign_source_policy(resolved)
+    manifest_src_url = str(manifest.get("source_url") or "").strip()
+    manifest_src_provider = str(manifest.get("source_provider") or "").strip()
+    manifest_src_file = str(manifest.get("source_file") or "").strip()
+    manifest_src_cid = str(manifest.get("source_campaign_id") or "").strip()
+
+    issues = validate_source_and_campaign(
+        campaign_id=resolved,
+        declared_campaign_id=manifest_cid,
+        source_campaign_id=manifest_src_cid,
+        source_provider=manifest_src_provider,
+        source_url=manifest_src_url,
+        source_file=manifest_src_file,
+        source_policy=source_policy,
+    )
+    for clip in clips:
+        cid = str(clip.get("candidate_id") or "").strip()
+        clip_issues = validate_source_and_campaign(
+            campaign_id=resolved,
+            declared_campaign_id=str(clip.get("campaign_id") or manifest_cid).strip(),
+            source_campaign_id=str(clip.get("source_campaign_id") or manifest_src_cid).strip(),
+            candidate_id=cid,
+            source_provider=str(clip.get("source_provider") or manifest_src_provider).strip(),
+            source_url=str(clip.get("source_url") or manifest_src_url).strip(),
+            source_file=str(clip.get("video_path") or manifest_src_file).strip(),
+            text=" ".join(
+                [
+                    str(clip.get("title") or ""),
+                    str(clip.get("hook_idea") or ""),
+                    str(clip.get("transcript_excerpt") or ""),
+                ]
+            ),
+            source_policy=source_policy,
+        )
+        issues.extend(clip_issues)
+
+    if issues:
+        raise ValueError("Pre-Telegram review guard blocked delivery: " + "; ".join(issues))
+    return resolved
+
+
 def send_package_to_telegram(
     package_dir: Path,
     *,
@@ -364,6 +441,12 @@ def send_package_to_telegram(
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     secrets = [s for s in (token, chat_id) if s]
 
+    if not package_dir.is_dir():
+        raise ValueError(f"Package directory not found: {package_dir}")
+
+    manifest, clips = load_package_clips(package_dir)
+    resolved_campaign = validate_package_for_campaign(manifest, clips, campaign_id)
+
     if not dry_run and (not token or not chat_id):
         print(
             "Telegram review delivery skipped: TELEGRAM_BOT_TOKEN or "
@@ -371,11 +454,6 @@ def send_package_to_telegram(
         )
         return {"status": "skipped", "sent": 0, "failed": 0, "total": 0}
 
-    if not package_dir.is_dir():
-        raise ValueError(f"Package directory not found: {package_dir}")
-
-    manifest, clips = load_package_clips(package_dir)
-    resolved_campaign = campaign_id.strip() or str(manifest.get("campaign_id") or "unknown")
     resolved_run = run_id.strip() or str(manifest.get("source_run_id") or os.getenv("GITHUB_RUN_ID", ""))
     run_url = str(manifest.get("source_run_url") or "").strip()
 
