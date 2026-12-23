@@ -1,6 +1,29 @@
 {
   "schema_version": 1,
   "campaign_id": "boxabl-clipping",
-  "uploads": {},
-  "uploads_by_run": {}
+  "uploads": {
+    "51344324373:CO-BOXABL-CLIPPING-004:youtube": {
+      "status": "upload_started",
+      "candidate_id": "CO-BOXABL-CLIPPING-004",
+      "platform": "youtube",
+      "started_at": "2026-12-23T14:53:47.000890+00:00",
+      "actor": "rajabhinav379-web",
+      "source_run_id": "51344324373",
+      "run_id": "51344324373"
+    }
+  },
+  "uploads_by_run": {
+    "51344324373": {
+      "CO-BOXABL-CLIPPING-004:youtube": {
+        "status": "upload_started",
+        "candidate_id": "CO-BOXABL-CLIPPING-004",
+        "platform": "youtube",
+        "started_at": "2026-12-23T14:53:47.000890+00:00",
+        "actor": "rajabhinav379-web",
+        "source_run_id": "51344324373",
+        "run_id": "51344324373"
+      }
+    }
+  },
+  "updated_at": "2026-12-23T14:53:47.000890+00:00"
 }
