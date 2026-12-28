@@ -449,6 +449,15 @@
         "status": "published"
       },
       "completed_at": "2026-12-27T15:29:33.201316+00:00"
+    },
+    "52305277811:CO-BOXABL-CLIPPING-001:youtube": {
+      "status": "upload_started",
+      "candidate_id": "CO-BOXABL-CLIPPING-001",
+      "platform": "youtube",
+      "started_at": "2026-12-28T17:33:23.930077+00:00",
+      "actor": "rajabhinav379-web",
+      "source_run_id": "52305277811",
+      "run_id": "52305277811"
     }
   },
   "uploads_by_run": {
@@ -907,7 +916,18 @@
         },
         "completed_at": "2026-12-27T15:29:33.201316+00:00"
       }
+    },
+    "52305277811": {
+      "CO-BOXABL-CLIPPING-001:youtube": {
+        "status": "upload_started",
+        "candidate_id": "CO-BOXABL-CLIPPING-001",
+        "platform": "youtube",
+        "started_at": "2026-12-28T17:33:23.930077+00:00",
+        "actor": "rajabhinav379-web",
+        "source_run_id": "52305277811",
+        "run_id": "52305277811"
+      }
     }
   },
-  "updated_at": "2026-12-27T15:29:33.201316+00:00"
+  "updated_at": "2026-12-28T17:33:23.930077+00:00"
 }
