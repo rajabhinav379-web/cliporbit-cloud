@@ -531,13 +531,20 @@
       "completed_at": "2026-12-28T17:35:56.241200+00:00"
     },
     "52305277811:CO-BOXABL-CLIPPING-005:instagram": {
-      "status": "upload_started",
+      "status": "published",
       "candidate_id": "CO-BOXABL-CLIPPING-005",
       "platform": "instagram",
       "started_at": "2026-12-28T17:35:57.691792+00:00",
       "actor": "rajabhinav379-web",
       "source_run_id": "52305277811",
-      "run_id": "52305277811"
+      "run_id": "52305277811",
+      "result": {
+        "media_id": "18157040872550861",
+        "container_id": "18007566200831253",
+        "video_url": "https://github.com/rajabhinav379-web/cliporbit-cloud/releases/download/ig-staging-temp/CO-BOXABL-CLIPPING-005-ig-reels-20917274.mp4",
+        "status": "published"
+      },
+      "completed_at": "2026-12-28T17:36:57.631629+00:00"
     }
   },
   "uploads_by_run": {
@@ -1079,15 +1086,22 @@
         "completed_at": "2026-12-28T17:35:56.241200+00:00"
       },
       "CO-BOXABL-CLIPPING-005:instagram": {
-        "status": "upload_started",
+        "status": "published",
         "candidate_id": "CO-BOXABL-CLIPPING-005",
         "platform": "instagram",
         "started_at": "2026-12-28T17:35:57.691792+00:00",
         "actor": "rajabhinav379-web",
         "source_run_id": "52305277811",
-        "run_id": "52305277811"
+        "run_id": "52305277811",
+        "result": {
+          "media_id": "18157040872550861",
+          "container_id": "18007566200831253",
+          "video_url": "https://github.com/rajabhinav379-web/cliporbit-cloud/releases/download/ig-staging-temp/CO-BOXABL-CLIPPING-005-ig-reels-20917274.mp4",
+          "status": "published"
+        },
+        "completed_at": "2026-12-28T17:36:57.631629+00:00"
       }
     }
   },
-  "updated_at": "2026-12-28T17:35:57.691792+00:00"
+  "updated_at": "2026-12-28T17:36:57.631629+00:00"
 }
