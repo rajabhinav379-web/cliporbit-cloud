@@ -20,17 +20,17 @@
     "CO-BOXABL-CLIPPING-005": {
       "candidate_id": "CO-BOXABL-CLIPPING-005",
       "campaign_id": "boxabl-clipping",
-      "run_id": "51954655416",
-      "source_run_id": "51954655416",
+      "run_id": "52305277811",
+      "source_run_id": "52305277811",
       "decision": "approved",
       "notes": "Approved via Telegram button",
       "reviewer": "rajabhinav379-web",
-      "timestamp": "2026-12-26T15:48:21.677929+00:00",
-      "reviewed_at": "2026-12-26T15:48:21.677929+00:00",
+      "timestamp": "2026-12-28T17:33:17.322447+00:00",
+      "reviewed_at": "2026-12-28T17:33:17.322447+00:00",
       "chat_id": "6133723413",
-      "message_id": "240",
-      "callback_query_id": "7897397391098607618",
-      "update_id": 765815713
+      "message_id": "281",
+      "callback_query_id": "7897397390389460375",
+      "update_id": 765815721
     },
     "CO-BOXABL-CLIPPING-004": {
       "candidate_id": "CO-BOXABL-CLIPPING-004",
@@ -110,32 +110,32 @@
     "CO-BOXABL-CLIPPING-001": {
       "candidate_id": "CO-BOXABL-CLIPPING-001",
       "campaign_id": "boxabl-clipping",
-      "run_id": "51954655416",
-      "source_run_id": "51954655416",
+      "run_id": "52305277811",
+      "source_run_id": "52305277811",
       "decision": "approved",
       "notes": "Approved via Telegram button",
       "reviewer": "rajabhinav379-web",
-      "timestamp": "2026-12-26T15:48:21.677929+00:00",
-      "reviewed_at": "2026-12-26T15:48:21.677929+00:00",
+      "timestamp": "2026-12-28T17:33:17.322447+00:00",
+      "reviewed_at": "2026-12-28T17:33:17.322447+00:00",
       "chat_id": "6133723413",
-      "message_id": "236",
-      "callback_query_id": "7897397388536538196",
-      "update_id": 765815715
+      "message_id": "277",
+      "callback_query_id": "7897397388572862452",
+      "update_id": 765815720
     },
     "CO-BOXABL-CLIPPING-003": {
       "candidate_id": "CO-BOXABL-CLIPPING-003",
       "campaign_id": "boxabl-clipping",
-      "run_id": "52115869395",
-      "source_run_id": "52115869395",
+      "run_id": "52305277811",
+      "source_run_id": "52305277811",
       "decision": "approved",
       "notes": "Approved via Telegram button",
       "reviewer": "rajabhinav379-web",
-      "timestamp": "2026-12-27T15:25:39.232558+00:00",
-      "reviewed_at": "2026-12-27T15:25:39.232558+00:00",
+      "timestamp": "2026-12-28T17:33:17.322447+00:00",
+      "reviewed_at": "2026-12-28T17:33:17.322447+00:00",
       "chat_id": "6133723413",
-      "message_id": "258",
-      "callback_query_id": "7897397390233638411",
-      "update_id": 765815718
+      "message_id": "279",
+      "callback_query_id": "7897397391840665869",
+      "update_id": 765815719
     }
   },
   "decisions_by_run": {
@@ -356,6 +356,53 @@
         "callback_query_id": "7897397390233638411",
         "update_id": 765815718
       }
+    },
+    "52305277811": {
+      "CO-BOXABL-CLIPPING-003": {
+        "candidate_id": "CO-BOXABL-CLIPPING-003",
+        "campaign_id": "boxabl-clipping",
+        "run_id": "52305277811",
+        "source_run_id": "52305277811",
+        "decision": "approved",
+        "notes": "Approved via Telegram button",
+        "reviewer": "rajabhinav379-web",
+        "timestamp": "2026-12-28T17:33:17.322447+00:00",
+        "reviewed_at": "2026-12-28T17:33:17.322447+00:00",
+        "chat_id": "6133723413",
+        "message_id": "279",
+        "callback_query_id": "7897397391840665869",
+        "update_id": 765815719
+      },
+      "CO-BOXABL-CLIPPING-001": {
+        "candidate_id": "CO-BOXABL-CLIPPING-001",
+        "campaign_id": "boxabl-clipping",
+        "run_id": "52305277811",
+        "source_run_id": "52305277811",
+        "decision": "approved",
+        "notes": "Approved via Telegram button",
+        "reviewer": "rajabhinav379-web",
+        "timestamp": "2026-12-28T17:33:17.322447+00:00",
+        "reviewed_at": "2026-12-28T17:33:17.322447+00:00",
+        "chat_id": "6133723413",
+        "message_id": "277",
+        "callback_query_id": "7897397388572862452",
+        "update_id": 765815720
+      },
+      "CO-BOXABL-CLIPPING-005": {
+        "candidate_id": "CO-BOXABL-CLIPPING-005",
+        "campaign_id": "boxabl-clipping",
+        "run_id": "52305277811",
+        "source_run_id": "52305277811",
+        "decision": "approved",
+        "notes": "Approved via Telegram button",
+        "reviewer": "rajabhinav379-web",
+        "timestamp": "2026-12-28T17:33:17.322447+00:00",
+        "reviewed_at": "2026-12-28T17:33:17.322447+00:00",
+        "chat_id": "6133723413",
+        "message_id": "281",
+        "callback_query_id": "7897397390389460375",
+        "update_id": 765815721
+      }
     }
   },
   "processed_callbacks": {
@@ -498,9 +545,39 @@
       "callback_query_id": "7897397390233638411",
       "update_id": 765815718,
       "recorded_at": "2026-12-27T15:25:39.232558+00:00"
+    },
+    "6133723413:279:7897397391840665869": {
+      "candidate_id": "CO-BOXABL-CLIPPING-003",
+      "run_id": "52305277811",
+      "decision": "approved",
+      "chat_id": "6133723413",
+      "message_id": "279",
+      "callback_query_id": "7897397391840665869",
+      "update_id": 765815719,
+      "recorded_at": "2026-12-28T17:33:17.322447+00:00"
+    },
+    "6133723413:277:7897397388572862452": {
+      "candidate_id": "CO-BOXABL-CLIPPING-001",
+      "run_id": "52305277811",
+      "decision": "approved",
+      "chat_id": "6133723413",
+      "message_id": "277",
+      "callback_query_id": "7897397388572862452",
+      "update_id": 765815720,
+      "recorded_at": "2026-12-28T17:33:17.322447+00:00"
+    },
+    "6133723413:281:7897397390389460375": {
+      "candidate_id": "CO-BOXABL-CLIPPING-005",
+      "run_id": "52305277811",
+      "decision": "approved",
+      "chat_id": "6133723413",
+      "message_id": "281",
+      "callback_query_id": "7897397390389460375",
+      "update_id": 765815721,
+      "recorded_at": "2026-12-28T17:33:17.322447+00:00"
     }
   },
   "notes": "Use owner-approved decisions only after watching each rendered clip.",
-  "telegram_last_update_id": 765815718,
-  "updated_at": "2026-12-27T15:25:39.232558+00:00"
+  "telegram_last_update_id": 765815721,
+  "updated_at": "2026-12-28T17:33:17.322447+00:00"
 }
